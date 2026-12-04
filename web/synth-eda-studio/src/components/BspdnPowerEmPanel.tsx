@@ -153,7 +153,11 @@ export const BspdnPowerEmPanel: React.FC<BspdnPowerEmPanelProps> = ({
 
   const activeIrX = irX(op.core_current_a);
   const irLabelFlipLeft = activeIrX > irW - 180;
-  const irYTicks = [0, 0.25, 0.5, 0.75, 1.0].map((f) => Number((maxIrY * f).toFixed(1)));
+  const irTickStep = maxIrY <= 10 ? 2 : maxIrY <= 16 ? 4 : 5;
+  const irYTicks: number[] = [];
+  for (let v = 0; v <= maxIrY + 1e-6; v += irTickStep) {
+    irYTicks.push(v);
+  }
 
   // --- SVG Chart 2: Black's Equation EM MTTF (Log Years) vs Junction Temp Tj ---
   const emW = 560;
@@ -801,9 +805,9 @@ export const BspdnPowerEmPanel: React.FC<BspdnPowerEmPanelProps> = ({
                 strokeDasharray="6 4"
               />
               <text
-                x={emW - emPadR - 6}
-                y={emY(EM_MTTF_TARGET_YEARS) - 5}
-                textAnchor="end"
+                x={emPadL + 6}
+                y={emY(EM_MTTF_TARGET_YEARS) + 12}
+                textAnchor="start"
                 fill="#F97316"
                 fontSize="9.5"
                 fontWeight="700"
