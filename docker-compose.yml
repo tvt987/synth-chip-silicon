@@ -1,0 +1,11 @@
+services:
+  silicon-eda-api:
+    build:
+      context: ./services/silicon-eda-python
+      dockerfile: Dockerfile
+    container_name: synth-chip-silicon-api
+    ports:
+      - "8010:8010"
+    environment:
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped

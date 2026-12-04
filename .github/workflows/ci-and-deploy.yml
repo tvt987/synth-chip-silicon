@@ -1,0 +1,93 @@
+name: CI and GitHub Pages Deploy
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  backend-tests:
+    name: Python 3.12 EDA Physics & API Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/silicon-eda-python
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: services/silicon-eda-python/requirements.txt
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pytest suite
+        run: PYTHONPATH=. pytest -v
+
+  frontend-build:
+    name: TypeScript Vitest & Vite Studio Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web/synth-eda-studio
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/synth-eda-studio/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Vitest physics twin suite
+        run: npm test
+
+      - name: Type-check and build Vite bundle
+        run: npm run build
+
+      - name: Prepare SPA fallback 404 page
+        run: cp dist/index.html dist/404.html
+
+      - name: Setup GitHub Pages
+        if: github.event_name != 'pull_request'
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/synth-eda-studio/dist
+
+  deploy-pages:
+    name: Deploy EDA Studio to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [backend-tests, frontend-build]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,256 @@
+openapi: 3.1.0
+info:
+  title: Synth-Chip-Silicon EDA API
+  version: 1.0.0
+  description: >-
+    Deterministic semiconductor packaging, 2.5D CoWoS-L steady-state thermal diffusion FEA
+    (16x16 Gauss-Seidel SOR), 300mm circular wafer Die-Per-Wafer (DPW) and Negative Binomial /
+    Murphy yield FinOps, UCIe 2.0 die-to-die interconnect calculator, and DEF 5.8 floorplan exporter.
+  contact:
+    name: Truong Van Tinh
+    url: https://github.com/tvt987/synth-chip-silicon
+servers:
+  - url: http://localhost:8010
+    description: Local FastAPI EDA service
+paths:
+  /health:
+    get:
+      summary: Service health and supported EDA catalogs
+      operationId: getHealth
+      responses:
+        "200":
+          description: Service status and supported node/topology/cooling catalogs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  service:
+                    type: string
+                    example: silicon-eda-python
+                  version:
+                    type: string
+                    example: 1.0.0
+                  supported_nodes:
+                    type: array
+                    items:
+                      type: string
+                  supported_topologies:
+                    type: array
+                    items:
+                      type: string
+                  supported_cooling_modes:
+                    type: array
+                    items:
+                      type: string
+                  supported_ucie_tiers:
+                    type: array
+                    items:
+                      type: string
+  /api/v1/wafer/yield:
+    post:
+      summary: Analyze 300mm wafer DPW, clustered defect map, and chiplet disaggregation FinOps
+      operationId: analyzeWaferYield
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaferYieldRequest"
+      responses:
+        "200":
+          description: 300mm wafer yield, die map, monolithic vs chiplet economics, and D0 sweep curve
+          content:
+            application/json:
+              schema:
+                type: object
+        "422":
+          description: Validation error
+  /api/v1/thermal/solve-grid:
+    post:
+      summary: Solve 16x16 2.5D CoWoS-L steady-state thermal diffusion via Gauss-Seidel SOR FEA
+      operationId: solveThermalGrid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ThermalSolveRequest"
+      responses:
+        "200":
+          description: 16x16 temperature grid, Tj_max, HBM4 thermal coupling alarms, and solver convergence
+          content:
+            application/json:
+              schema:
+                type: object
+        "422":
+          description: Validation error
+  /api/v1/package/ucie:
+    post:
+      summary: Calculate UCIe 2.0 die-to-die shoreline bandwidth, energy/bit, and routing budget
+      operationId: calculateUcieInterconnect
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UcieRequest"
+      responses:
+        "200":
+          description: UCIe 2.0 shoreline bandwidth, pJ/bit, bridge power, and interposer routing telemetry
+          content:
+            application/json:
+              schema:
+                type: object
+        "422":
+          description: Validation error
+  /api/v1/package/signoff:
+    post:
+      summary: Generate combined silicon sign-off report with DEF 5.8 floorplan snippet
+      operationId: buildSiliconSignoff
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignoffRequest"
+      responses:
+        "200":
+          description: Full silicon sign-off verdict, checks, wafer/thermal/UCIe summaries, and DEF 5.8 snippet
+          content:
+            application/json:
+              schema:
+                type: object
+        "422":
+          description: Validation error
+components:
+  schemas:
+    ProcessNodeId:
+      type: string
+      enum:
+        - 5nm_finfet
+        - 3nm_gaa
+        - 2nm_gaa
+    TopologyId:
+      type: string
+      enum:
+        - monolithic_814
+        - dual_410
+        - quad_205
+    CoolingModeId:
+      type: string
+      enum:
+        - air_heatsink
+        - liquid_coldplate
+        - two_phase_immersion
+    UciePackageTierId:
+      type: string
+      enum:
+        - standard_2d
+        - advanced_cowos_l
+        - hybrid_3d_soic
+    WaferYieldRequest:
+      type: object
+      properties:
+        node_id:
+          $ref: "#/components/schemas/ProcessNodeId"
+          default: 3nm_gaa
+        topology_id:
+          $ref: "#/components/schemas/TopologyId"
+          default: quad_205
+        d0_per_cm2:
+          type: number
+          minimum: 0.0
+          maximum: 1.0
+          default: 0.20
+        seed:
+          type: integer
+          minimum: 1
+          default: 42031337
+    ThermalSolveRequest:
+      type: object
+      properties:
+        topology_id:
+          $ref: "#/components/schemas/TopologyId"
+          default: quad_205
+        compute_tdp_w:
+          type: number
+          minimum: 100.0
+          maximum: 2000.0
+          default: 700.0
+        cooling_mode:
+          $ref: "#/components/schemas/CoolingModeId"
+          default: liquid_coldplate
+        hbm_power_per_stack_w:
+          type: number
+          minimum: 0.0
+          maximum: 80.0
+          default: 35.0
+        ucie_data_rate_gt_s:
+          type: number
+          minimum: 8.0
+          maximum: 32.0
+          default: 32.0
+        ambient_temp_c:
+          type:
+            - number
+            - "null"
+          minimum: 5.0
+          maximum: 55.0
+    UcieRequest:
+      type: object
+      properties:
+        topology_id:
+          $ref: "#/components/schemas/TopologyId"
+          default: quad_205
+        package_tier:
+          $ref: "#/components/schemas/UciePackageTierId"
+          default: advanced_cowos_l
+        data_rate_gt_s:
+          type: number
+          minimum: 8.0
+          maximum: 32.0
+          default: 32.0
+        utilization_factor:
+          type: number
+          minimum: 0.1
+          maximum: 1.0
+          default: 0.75
+    SignoffRequest:
+      type: object
+      properties:
+        node_id:
+          $ref: "#/components/schemas/ProcessNodeId"
+          default: 3nm_gaa
+        topology_id:
+          $ref: "#/components/schemas/TopologyId"
+          default: quad_205
+        d0_per_cm2:
+          type: number
+          minimum: 0.0
+          maximum: 1.0
+          default: 0.20
+        compute_tdp_w:
+          type: number
+          minimum: 100.0
+          maximum: 2000.0
+          default: 700.0
+        cooling_mode:
+          $ref: "#/components/schemas/CoolingModeId"
+          default: liquid_coldplate
+        hbm_power_per_stack_w:
+          type: number
+          minimum: 0.0
+          maximum: 80.0
+          default: 35.0
+        ucie_package_tier:
+          $ref: "#/components/schemas/UciePackageTierId"
+          default: advanced_cowos_l
+        ucie_data_rate_gt_s:
+          type: number
+          minimum: 8.0
+          maximum: 32.0
+          default: 32.0
