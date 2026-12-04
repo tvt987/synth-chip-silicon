@@ -17,6 +17,8 @@ TopologyId = Literal["monolithic_814", "dual_410", "quad_205"]
 CoolingModeId = Literal["air_heatsink", "liquid_coldplate", "two_phase_immersion"]
 UciePackageTierId = Literal["standard_2d", "advanced_cowos_l", "hybrid_3d_soic"]
 PdnArchitectureId = Literal["fspdn_frontside", "bspdn_powervia", "bspdn_tsmc_spr"]
+LithoNodeId = Literal["3nm_n3e", "2nm_n2", "a14_1p4nm"]
+SubstrateTypeId = Literal["organic_cowos_l", "glass_core_substrate"]
 CellZone = Literal["COMPUTE", "HBM4", "UCIE_BRIDGE", "INTERPOSER", "SUBSTRATE"]
 
 WAFER_DIAMETER_MM = 300.0
@@ -41,6 +43,19 @@ BOLTZMANN_EV_PER_K = 8.617333262e-5
 BLACKS_CURRENT_EXPONENT_N = 1.8
 BLACKS_PREFACTOR_A_YRS = 2.4e-11
 EM_REFERENCE_TEMP_C = 85.0
+
+EUV_WAVELENGTH_NM = 13.5
+LOW_NA_EUV = 0.33
+HIGH_NA_EUV = 0.55
+RAYLEIGH_K1_PRODUCTION = 0.32
+RAYLEIGH_K1_LIMIT = 0.25
+EUV_MASK_NRE_USD = 285000.0
+SILICON_CTE_PPM_C = 2.6
+REFLOW_STRESS_FREE_TEMP_C = 25.0
+DEFAULT_REFLOW_TEMP_C = 260.0
+JEDEC_WARPAGE_LIMIT_UM = 150.0
+WARPAGE_PLATE_COEFF = 5.6e-6
+ORGANIC_REFERENCE_MODULUS_GPA = 24.0
 
 
 @dataclass(frozen=True)
@@ -107,6 +122,32 @@ class PdnArchitectureSpec:
     activation_energy_ev: float
     metal_routing_freed_pct: float
     wafer_backside_cost_adder_pct: float
+
+
+@dataclass(frozen=True)
+class LithoNodeSpec:
+    litho_node_id: LithoNodeId
+    label: str
+    short_label: str
+    target_metal_pitch_nm: float
+    low_na_euv_masks: int
+    high_na_euv_masks: int
+    low_na_base_epe_nm: float
+    high_na_base_epe_nm: float
+    low_na_base_wafer_cost_usd: float
+    high_na_tool_adder_usd: float
+    process_step_cost_per_mask_usd: float
+
+
+@dataclass(frozen=True)
+class SubstrateSpec:
+    substrate_id: SubstrateTypeId
+    label: str
+    short_label: str
+    effective_cte_ppm_c: float
+    youngs_modulus_gpa: float
+    core_thickness_mm: float
+    cost_adder_pct: float
 
 
 PROCESS_NODES: Dict[ProcessNodeId, ProcessNodeSpec] = {
@@ -279,6 +320,69 @@ TOPOLOGY_PDN_SCALING: Dict[TopologyId, float] = {
     "monolithic_814": 1.06,
     "dual_410": 1.02,
     "quad_205": 1.00,
+}
+
+LITHO_NODES: Dict[LithoNodeId, LithoNodeSpec] = {
+    "3nm_n3e": LithoNodeSpec(
+        litho_node_id="3nm_n3e",
+        label="3nm GAA (N3E)",
+        short_label="3nm (N3E)",
+        target_metal_pitch_nm=23.0,
+        low_na_euv_masks=25,
+        high_na_euv_masks=17,
+        low_na_base_epe_nm=2.65,
+        high_na_base_epe_nm=1.55,
+        low_na_base_wafer_cost_usd=20500.0,
+        high_na_tool_adder_usd=2450.0,
+        process_step_cost_per_mask_usd=260.0,
+    ),
+    "2nm_n2": LithoNodeSpec(
+        litho_node_id="2nm_n2",
+        label="2nm GAA (N2 Nanosheet)",
+        short_label="2nm (N2)",
+        target_metal_pitch_nm=20.0,
+        low_na_euv_masks=34,
+        high_na_euv_masks=22,
+        low_na_base_epe_nm=3.15,
+        high_na_base_epe_nm=1.62,
+        low_na_base_wafer_cost_usd=26000.0,
+        high_na_tool_adder_usd=2350.0,
+        process_step_cost_per_mask_usd=285.0,
+    ),
+    "a14_1p4nm": LithoNodeSpec(
+        litho_node_id="a14_1p4nm",
+        label="A14 (1.4nm Nanosheet)",
+        short_label="A14 (1.4nm)",
+        target_metal_pitch_nm=16.5,
+        low_na_euv_masks=46,
+        high_na_euv_masks=27,
+        low_na_base_epe_nm=3.95,
+        high_na_base_epe_nm=1.78,
+        low_na_base_wafer_cost_usd=32500.0,
+        high_na_tool_adder_usd=2250.0,
+        process_step_cost_per_mask_usd=315.0,
+    ),
+}
+
+SUBSTRATE_SPECS: Dict[SubstrateTypeId, SubstrateSpec] = {
+    "organic_cowos_l": SubstrateSpec(
+        substrate_id="organic_cowos_l",
+        label="CoWoS-L Organic ABF Substrate (CTE 15.5 ppm/C)",
+        short_label="ORGANIC COWOS-L",
+        effective_cte_ppm_c=15.5,
+        youngs_modulus_gpa=24.0,
+        core_thickness_mm=1.6,
+        cost_adder_pct=0.0,
+    ),
+    "glass_core_substrate": SubstrateSpec(
+        substrate_id="glass_core_substrate",
+        label="Glass Core TGV Substrate (CTE 5.8 ppm/C eff)",
+        short_label="GLASS CORE TGV",
+        effective_cte_ppm_c=5.8,
+        youngs_modulus_gpa=72.0,
+        core_thickness_mm=1.4,
+        cost_adder_pct=14.5,
+    ),
 }
 
 
@@ -1430,4 +1534,276 @@ def analyze_bspdn_power_signoff(
             "signoff_verdict": selected["pdn_verdict"],
             "sdc_constraints": sdc_constraints,
         },
+    }
+
+
+# ---------------------------------------------------------------------------
+# v3.0: High-NA EUV (0.55 NA, 13.5nm) Mask Economics & CoWoS-L CTE Warpage
+# ---------------------------------------------------------------------------
+
+
+def rayleigh_cd_nm(
+    numerical_aperture: float,
+    k1_factor: float = RAYLEIGH_K1_PRODUCTION,
+    wavelength_nm: float = EUV_WAVELENGTH_NM,
+) -> float:
+    """Rayleigh optical resolution criterion: CD = k1 * lambda / NA (nm)."""
+    if numerical_aperture <= 0.0:
+        raise ValueError("numerical_aperture must be strictly positive")
+    if k1_factor < RAYLEIGH_K1_LIMIT or k1_factor > 1.0:
+        raise ValueError("k1_factor must be within [0.25, 1.0]")
+    if wavelength_nm <= 0.0:
+        raise ValueError("wavelength_nm must be strictly positive")
+    return float(k1_factor * wavelength_nm / numerical_aperture)
+
+
+def package_dimensions_from_reticle(reticle_multiplier: float) -> Tuple[float, float, float]:
+    """Map CoWoS-L reticle multiplier [1.0x .. 5.5x] to package body (W mm, H mm, L_diag mm)."""
+    if not (1.0 <= reticle_multiplier <= 5.5):
+        raise ValueError("reticle_multiplier must be within [1.0, 5.5]")
+    frac = (reticle_multiplier - 1.0) / 4.5
+    width_mm = 26.0 + frac * 74.0
+    height_mm = 33.0 + frac * 87.0
+    diag_mm = math.hypot(width_mm, height_mm)
+    return width_mm, height_mm, diag_mm
+
+
+def compute_package_warpage_um(
+    reticle_multiplier: float,
+    substrate_type: SubstrateTypeId = "organic_cowos_l",
+    reflow_temp_c: float = DEFAULT_REFLOW_TEMP_C,
+) -> float:
+    """Timoshenko CTE bi-material plate thermal warpage (microns) during C4 solder reflow."""
+    if substrate_type not in SUBSTRATE_SPECS:
+        raise ValueError(f"Unsupported substrate type: {substrate_type}")
+    if not (120.0 <= reflow_temp_c <= 300.0):
+        raise ValueError("reflow_temp_c must be within [120.0, 300.0] C")
+
+    spec = SUBSTRATE_SPECS[substrate_type]
+    _, _, diag_mm = package_dimensions_from_reticle(reticle_multiplier)
+    delta_cte = abs(spec.effective_cte_ppm_c - SILICON_CTE_PPM_C)
+    delta_t = max(0.0, reflow_temp_c - REFLOW_STRESS_FREE_TEMP_C)
+    stiffness_factor = (spec.youngs_modulus_gpa / ORGANIC_REFERENCE_MODULUS_GPA) ** 0.42
+    warpage_um = (
+        WARPAGE_PLATE_COEFF
+        * delta_cte
+        * delta_t
+        * (diag_mm * diag_mm)
+        / (spec.core_thickness_mm * stiffness_factor)
+    )
+    return float(warpage_um)
+
+
+def _evaluate_litho_node(
+    spec: LithoNodeSpec,
+    wafer_volume_k: float,
+    dose_mj_cm2: float,
+) -> Dict[str, object]:
+    total_wafers = wafer_volume_k * 1000.0
+    half_pitch_nm = spec.target_metal_pitch_nm / 2.0
+
+    low_na_cd_prod = rayleigh_cd_nm(LOW_NA_EUV, RAYLEIGH_K1_PRODUCTION, EUV_WAVELENGTH_NM)
+    high_na_cd_prod = rayleigh_cd_nm(HIGH_NA_EUV, RAYLEIGH_K1_PRODUCTION, EUV_WAVELENGTH_NM)
+    low_na_cd_floor = rayleigh_cd_nm(LOW_NA_EUV, RAYLEIGH_K1_LIMIT, EUV_WAVELENGTH_NM)
+    high_na_cd_floor = rayleigh_cd_nm(HIGH_NA_EUV, RAYLEIGH_K1_LIMIT, EUV_WAVELENGTH_NM)
+
+    low_na_k1_eff = (half_pitch_nm * LOW_NA_EUV) / EUV_WAVELENGTH_NM
+    high_na_k1_eff = (half_pitch_nm * HIGH_NA_EUV) / EUV_WAVELENGTH_NM
+    low_na_requires_mp = half_pitch_nm < low_na_cd_prod
+    high_na_single_expose = half_pitch_nm >= high_na_cd_prod
+
+    masks_saved = spec.low_na_euv_masks - spec.high_na_euv_masks
+    mask_reduction_pct = (masks_saved / spec.low_na_euv_masks) * 100.0
+    mask_nre_savings_musd = (masks_saved * EUV_MASK_NRE_USD) / 1e6
+
+    # Stochastic shot-noise Edge Placement Error (EPE) scales with 1/sqrt(dose)
+    dose_noise_scale = 0.58 + 0.42 * math.sqrt(55.0 / dose_mj_cm2)
+    low_na_epe_nm = spec.low_na_base_epe_nm * dose_noise_scale
+    high_na_epe_nm = spec.high_na_base_epe_nm * dose_noise_scale
+    epe_reduction_pct = ((low_na_epe_nm - high_na_epe_nm) / low_na_epe_nm) * 100.0
+
+    # Per-wafer cost including NRE mask amortization and EUV dose throughput penalty
+    low_na_nre_per_wafer = (spec.low_na_euv_masks * EUV_MASK_NRE_USD) / total_wafers
+    high_na_nre_per_wafer = (spec.high_na_euv_masks * EUV_MASK_NRE_USD) / total_wafers
+    low_na_dose_adder = (dose_mj_cm2 - 55.0) * 14.0
+    high_na_dose_adder = (dose_mj_cm2 - 55.0) * 18.0
+
+    low_na_wafer_cost = spec.low_na_base_wafer_cost_usd + low_na_nre_per_wafer + low_na_dose_adder
+    high_na_process_savings = masks_saved * spec.process_step_cost_per_mask_usd
+    high_na_wafer_cost = (
+        spec.low_na_base_wafer_cost_usd
+        - high_na_process_savings
+        + spec.high_na_tool_adder_usd
+        + high_na_nre_per_wafer
+        + high_na_dose_adder
+    )
+    high_na_cost_delta = high_na_wafer_cost - low_na_wafer_cost
+    high_na_savings_pct = ((low_na_wafer_cost - high_na_wafer_cost) / low_na_wafer_cost) * 100.0
+
+    # Crossover wafer volume where High-NA == Low-NA total amortized wafer cost
+    opex_delta_per_wafer = (
+        spec.high_na_tool_adder_usd - high_na_process_savings + (high_na_dose_adder - low_na_dose_adder)
+    )
+    if opex_delta_per_wafer <= 0.0:
+        crossover_volume_k = 0.0  # High-NA wins at ALL volumes
+    else:
+        crossover_volume_k = ((masks_saved * EUV_MASK_NRE_USD) / opex_delta_per_wafer) / 1000.0
+
+    return {
+        "litho_node_id": spec.litho_node_id,
+        "label": spec.label,
+        "short_label": spec.short_label,
+        "target_metal_pitch_nm": spec.target_metal_pitch_nm,
+        "target_half_pitch_cd_nm": round(half_pitch_nm, 2),
+        "low_na_rayleigh_cd_prod_nm": round(low_na_cd_prod, 2),
+        "high_na_rayleigh_cd_prod_nm": round(high_na_cd_prod, 2),
+        "low_na_rayleigh_cd_floor_nm": round(low_na_cd_floor, 2),
+        "high_na_rayleigh_cd_floor_nm": round(high_na_cd_floor, 2),
+        "rayleigh_resolution_gain_pct": round((1.0 - LOW_NA_EUV / HIGH_NA_EUV) * 100.0, 2),
+        "low_na_k1_eff": round(low_na_k1_eff, 3),
+        "high_na_k1_eff": round(high_na_k1_eff, 3),
+        "low_na_requires_multipatterning": low_na_requires_mp,
+        "high_na_single_expose_capable": high_na_single_expose,
+        "low_na_euv_masks": spec.low_na_euv_masks,
+        "high_na_euv_masks": spec.high_na_euv_masks,
+        "masks_saved": masks_saved,
+        "mask_reduction_pct": round(mask_reduction_pct, 2),
+        "mask_nre_savings_musd": round(mask_nre_savings_musd, 2),
+        "low_na_epe_nm": round(low_na_epe_nm, 3),
+        "high_na_epe_nm": round(high_na_epe_nm, 3),
+        "epe_reduction_pct": round(epe_reduction_pct, 2),
+        "low_na_wafer_cost_usd": round(low_na_wafer_cost, 2),
+        "high_na_wafer_cost_usd": round(high_na_wafer_cost, 2),
+        "high_na_cost_delta_usd": round(high_na_cost_delta, 2),
+        "high_na_wafer_savings_pct": round(high_na_savings_pct, 2),
+        "high_na_economically_favored": high_na_wafer_cost <= low_na_wafer_cost,
+        "crossover_wafer_volume_k": round(crossover_volume_k, 2),
+    }
+
+
+def evaluate_high_na_and_warpage(
+    litho_node_id: LithoNodeId = "2nm_n2",
+    wafer_volume_k: float = 25.0,
+    dose_mj_cm2: float = 55.0,
+    reticle_multiplier: float = 4.5,
+    substrate_type: SubstrateTypeId = "organic_cowos_l",
+    reflow_temp_c: float = DEFAULT_REFLOW_TEMP_C,
+) -> Dict[str, object]:
+    """Evaluate 0.55 NA High-NA EUV mask/EPE economics & CoWoS-L CTE reflow thermal warpage."""
+    if litho_node_id not in LITHO_NODES:
+        raise ValueError(f"Unsupported litho node: {litho_node_id}")
+    if substrate_type not in SUBSTRATE_SPECS:
+        raise ValueError(f"Unsupported substrate type: {substrate_type}")
+    if not (1.0 <= wafer_volume_k <= 250.0):
+        raise ValueError("wafer_volume_k must be within [1.0, 250.0] thousand wafers")
+    if not (30.0 <= dose_mj_cm2 <= 90.0):
+        raise ValueError("dose_mj_cm2 must be within [30.0, 90.0] mJ/cm2")
+    if not (1.0 <= reticle_multiplier <= 5.5):
+        raise ValueError("reticle_multiplier must be within [1.0, 5.5]")
+    if not (120.0 <= reflow_temp_c <= 300.0):
+        raise ValueError("reflow_temp_c must be within [120.0, 300.0] C")
+
+    litho_comparisons: Dict[str, Dict[str, object]] = {}
+    for nid, spec in LITHO_NODES.items():
+        litho_comparisons[nid] = _evaluate_litho_node(spec, wafer_volume_k, dose_mj_cm2)
+
+    selected_litho = litho_comparisons[litho_node_id]
+
+    # Wafer volume crossover curve (5k -> 100k wafers) for active litho node
+    active_spec = LITHO_NODES[litho_node_id]
+    volume_curve: List[Dict[str, float]] = []
+    for vol_k in (5.0, 10.0, 15.0, 25.0, 40.0, 60.0, 80.0, 100.0):
+        pt = _evaluate_litho_node(active_spec, vol_k, dose_mj_cm2)
+        volume_curve.append(
+            {
+                "wafer_volume_k": vol_k,
+                "low_na_wafer_cost_usd": float(pt["low_na_wafer_cost_usd"]),
+                "high_na_wafer_cost_usd": float(pt["high_na_wafer_cost_usd"]),
+                "high_na_savings_pct": float(pt["high_na_wafer_savings_pct"]),
+            }
+        )
+
+    # CoWoS-L Organic vs Glass Core Thermal Warpage at active reticle multiplier
+    pkg_w_mm, pkg_h_mm, pkg_diag_mm = package_dimensions_from_reticle(reticle_multiplier)
+    organic_warpage = compute_package_warpage_um(reticle_multiplier, "organic_cowos_l", reflow_temp_c)
+    glass_warpage = compute_package_warpage_um(reticle_multiplier, "glass_core_substrate", reflow_temp_c)
+    selected_warpage = organic_warpage if substrate_type == "organic_cowos_l" else glass_warpage
+    warpage_reduction_pct = ((organic_warpage - glass_warpage) / max(organic_warpage, 1e-6)) * 100.0
+
+    cold_joint_risk = selected_warpage > JEDEC_WARPAGE_LIMIT_UM
+    warpage_margin_um = JEDEC_WARPAGE_LIMIT_UM - selected_warpage
+    epe_warning = float(selected_litho["high_na_epe_nm"]) > 2.0
+
+    # Reticle multiplier sweep curve (1.0x -> 5.5x)
+    warpage_curve: List[Dict[str, float]] = []
+    for step in range(10):
+        mult = round(1.0 + step * 0.5, 2)
+        w_mm, h_mm, _ = package_dimensions_from_reticle(mult)
+        org_um = compute_package_warpage_um(mult, "organic_cowos_l", reflow_temp_c)
+        gls_um = compute_package_warpage_um(mult, "glass_core_substrate", reflow_temp_c)
+        warpage_curve.append(
+            {
+                "reticle_multiplier": mult,
+                "pkg_width_mm": round(w_mm, 1),
+                "pkg_height_mm": round(h_mm, 1),
+                "organic_warpage_um": round(org_um, 2),
+                "glass_core_warpage_um": round(gls_um, 2),
+                "jedec_limit_um": JEDEC_WARPAGE_LIMIT_UM,
+            }
+        )
+
+    if cold_joint_risk and epe_warning:
+        tapeout_verdict = "CRITICAL_TAPEOUT_BLOCK"
+    elif cold_joint_risk:
+        tapeout_verdict = "SUBSTRATE_WARPAGE_FAIL"
+    elif epe_warning:
+        tapeout_verdict = "STOCHASTIC_EPE_WARNING"
+    else:
+        tapeout_verdict = "TAPEOUT_READY"
+
+    return {
+        "operating_point": {
+            "litho_node_id": litho_node_id,
+            "litho_node_label": active_spec.label,
+            "wafer_volume_k": round(wafer_volume_k, 1),
+            "dose_mj_cm2": round(dose_mj_cm2, 1),
+            "reticle_multiplier": round(reticle_multiplier, 2),
+            "package_width_mm": round(pkg_w_mm, 1),
+            "package_height_mm": round(pkg_h_mm, 1),
+            "package_diagonal_mm": round(pkg_diag_mm, 2),
+            "substrate_type": substrate_type,
+            "substrate_label": SUBSTRATE_SPECS[substrate_type].label,
+            "reflow_temp_c": round(reflow_temp_c, 1),
+        },
+        "constants": {
+            "euv_wavelength_nm": EUV_WAVELENGTH_NM,
+            "low_na": LOW_NA_EUV,
+            "high_na": HIGH_NA_EUV,
+            "rayleigh_k1_prod": RAYLEIGH_K1_PRODUCTION,
+            "jedec_warpage_limit_um": JEDEC_WARPAGE_LIMIT_UM,
+            "silicon_cte_ppm_c": SILICON_CTE_PPM_C,
+        },
+        "selected_litho": selected_litho,
+        "litho_node_comparisons": litho_comparisons,
+        "volume_crossover_curve": volume_curve,
+        "warpage_summary": {
+            "selected_substrate": substrate_type,
+            "selected_warpage_um": round(selected_warpage, 2),
+            "organic_warpage_um": round(organic_warpage, 2),
+            "glass_core_warpage_um": round(glass_warpage, 2),
+            "glass_core_warpage_reduction_pct": round(warpage_reduction_pct, 2),
+            "jedec_limit_um": JEDEC_WARPAGE_LIMIT_UM,
+            "warpage_margin_um": round(warpage_margin_um, 2),
+            "cold_joint_nwo_risk": cold_joint_risk,
+            "organic_exceeds_jedec": organic_warpage > JEDEC_WARPAGE_LIMIT_UM,
+            "glass_core_clears_jedec": glass_warpage <= JEDEC_WARPAGE_LIMIT_UM,
+        },
+        "warpage_reticle_curve": warpage_curve,
+        "checks": {
+            "high_na_single_expose_ready": bool(selected_litho["high_na_single_expose_capable"]),
+            "high_na_epe_under_2nm": not epe_warning,
+            "warpage_under_150um_jedec": not cold_joint_risk,
+            "high_na_cost_competitive": bool(selected_litho["high_na_economically_favored"]),
+        },
+        "tapeout_verdict": tapeout_verdict,
     }

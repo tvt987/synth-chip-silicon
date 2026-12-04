@@ -1,31 +1,69 @@
-import React, { useMemo, useState } from 'react';
-import { BspdnPowerEmPanel } from './components/BspdnPowerEmPanel';
-import { CowosPackage3D } from './components/CowosPackage3D';
-import { DisaggregationCostChart } from './components/DisaggregationCostChart';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { ThermalHeatmap2D } from './components/ThermalHeatmap2D';
-import { UcieDefExportPanel } from './components/UcieDefExportPanel';
-import { WaferYieldSvg } from './components/WaferYieldSvg';
 import {
   COOLING_MODES,
   DEFAULT_HBM4_POWER_PER_STACK_W,
+  DEFAULT_REFLOW_TEMP_C,
   PROCESS_NODES,
   TOPOLOGIES,
   VDD_NOMINAL_V,
   type CoolingModeId,
+  type LithoNodeId,
   type PdnArchitectureId,
   type ProcessNodeId,
+  type SubstrateTypeId,
   type TopologyId,
   type UciePackageTierId,
   analyzeBspdnPowerSignoff,
   analyzeWaferYield,
   buildSiliconSignoff,
+  evaluateHighNaAndWarpage,
   solveThermalGrid,
 } from './engines/siliconEngine';
 import { TRANSLATIONS, type Locale } from './i18n/translations';
 
-type WorkbenchTab = 'thermal' | 'wafer' | 'ucie' | 'power';
+const CowosPackage3D = lazy(() =>
+  import('./components/CowosPackage3D').then((m) => ({ default: m.CowosPackage3D }))
+);
+const WaferYieldPanel = lazy(() =>
+  import('./components/WaferYieldPanel').then((m) => ({ default: m.WaferYieldPanel }))
+);
+const UcieDefExportPanel = lazy(() =>
+  import('./components/UcieDefExportPanel').then((m) => ({ default: m.UcieDefExportPanel }))
+);
+const BspdnPowerEmPanel = lazy(() =>
+  import('./components/BspdnPowerEmPanel').then((m) => ({ default: m.BspdnPowerEmPanel }))
+);
+const HighNaWarpagePanel = lazy(() =>
+  import('./components/HighNaWarpagePanel').then((m) => ({ default: m.HighNaWarpagePanel }))
+);
+
+type WorkbenchTab = 'thermal' | 'wafer' | 'ucie' | 'power' | 'highna';
 
 const WAFER_SEEDS = [42031337, 88104219, 13379001];
+
+interface LithoSkeletonProps {
+  title: string;
+  subtitle: string;
+  compact?: boolean;
+}
+
+const LithographySkeleton: React.FC<LithoSkeletonProps> = ({ title, subtitle, compact }) => (
+  <div
+    className={`litho-skeleton ${compact ? 'litho-skeleton-3d' : ''}`}
+    role="status"
+    aria-live="polite"
+  >
+    <div className="litho-scan-bar" />
+    <span className="litho-skel-title mono">{title}</span>
+    <span className="litho-skel-sub mono">{subtitle}</span>
+    <div className="litho-skel-grid">
+      <div className="litho-skel-block" />
+      <div className="litho-skel-block" />
+      <div className="litho-skel-block" />
+    </div>
+  </div>
+);
 
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>('en');
@@ -52,6 +90,14 @@ export const App: React.FC = () => {
   const [syncFeaTj, setSyncFeaTj] = useState<boolean>(true);
   const [manualTjC, setManualTjC] = useState<number>(98);
   const [diDtBurst, setDiDtBurst] = useState<number>(1.0);
+
+  // v3.0 High-NA EUV (0.55 NA) & CoWoS-L Thermal Warpage State
+  const [lithoNodeId, setLithoNodeId] = useState<LithoNodeId>('2nm_n2');
+  const [waferVolumeK, setWaferVolumeK] = useState<number>(25);
+  const [doseMjCm2, setDoseMjCm2] = useState<number>(55);
+  const [reticleMult, setReticleMult] = useState<number>(4.5);
+  const [substrateType, setSubstrateType] = useState<SubstrateTypeId>('organic_cowos_l');
+  const [reflowTempC, setReflowTempC] = useState<number>(DEFAULT_REFLOW_TEMP_C);
 
   const t = TRANSLATIONS[locale];
 
@@ -116,6 +162,19 @@ export const App: React.FC = () => {
     [nodeId, topologyId, pdnArch, computeTdpW, vddV, effectivePowerTjC, diDtBurst]
   );
 
+  const highNaResult = useMemo(
+    () =>
+      evaluateHighNaAndWarpage(
+        lithoNodeId,
+        waferVolumeK,
+        doseMjCm2,
+        reticleMult,
+        substrateType,
+        reflowTempC
+      ),
+    [lithoNodeId, waferVolumeK, doseMjCm2, reticleMult, substrateType, reflowTempC]
+  );
+
   const handleNodeChange = (nextNode: ProcessNodeId) => {
     setNodeId(nextNode);
     setD0PerCm2(PROCESS_NODES[nextNode].default_d0);
@@ -153,6 +212,31 @@ export const App: React.FC = () => {
     }
   };
 
+  const applyHighNaPreset = (preset: 'a14_organic_fail' | 'a14_glass_pass' | 'n3_crossover') => {
+    if (preset === 'a14_organic_fail') {
+      setLithoNodeId('a14_1p4nm');
+      setWaferVolumeK(25);
+      setDoseMjCm2(55);
+      setReticleMult(5.5);
+      setSubstrateType('organic_cowos_l');
+      setReflowTempC(260);
+    } else if (preset === 'a14_glass_pass') {
+      setLithoNodeId('a14_1p4nm');
+      setWaferVolumeK(30);
+      setDoseMjCm2(60);
+      setReticleMult(5.5);
+      setSubstrateType('glass_core_substrate');
+      setReflowTempC(260);
+    } else {
+      setLithoNodeId('3nm_n3e');
+      setWaferVolumeK(10);
+      setDoseMjCm2(55);
+      setReticleMult(3.5);
+      setSubstrateType('organic_cowos_l');
+      setReflowTempC(260);
+    }
+  };
+
   const verdictClass =
     signoffReport.signoff_verdict === 'SIGNOFF_PASS'
       ? 'verdict-pass'
@@ -172,11 +256,7 @@ export const App: React.FC = () => {
             <h1 className="brand-title">{t.brandTitle}</h1>
           </div>
 
-          <div
-            className="lang-toggle-group"
-            role="group"
-            aria-label={t.langToggleLabel}
-          >
+          <div className="lang-toggle-group" role="group" aria-label={t.langToggleLabel}>
             <button
               type="button"
               className={`lang-btn ${locale === 'en' ? 'active' : ''}`}
@@ -245,7 +325,7 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* 4 Workbench Tabs */}
+      {/* 5 Workbench Tabs */}
       <nav className="tab-bar" aria-label="EDA Studio Workbenches">
         <button
           type="button"
@@ -279,12 +359,19 @@ export const App: React.FC = () => {
           <span className="tab-title">{t.tab04Title}</span>
           <span className="tab-subtag">{t.tab04Sub}</span>
         </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'highna' ? 'active' : ''}`}
+          onClick={() => setActiveTab('highna')}
+        >
+          <span className="tab-title">{t.tab05Title}</span>
+          <span className="tab-subtag">{t.tab05Sub}</span>
+        </button>
       </nav>
 
       {/* TAB 01: 3D COWOS CHIPLET PACKAGE & THERMAL FEA */}
       {activeTab === 'thermal' && (
         <main className="workbench-grid-main">
-          {/* Left Column: 3D Viewport + Thermal Telemetry + Cooling Comparison */}
           <section className="panel">
             <div className="panel-header">
               <h2 className="panel-title">{t.panel3dTitle}</h2>
@@ -294,12 +381,18 @@ export const App: React.FC = () => {
               </span>
             </div>
 
-            <CowosPackage3D
-              thermal={thermalResult}
-              topologyId={topologyId}
-              onSelectTopology={setTopologyId}
-              t={t}
-            />
+            <Suspense
+              fallback={
+                <LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} compact />
+              }
+            >
+              <CowosPackage3D
+                thermal={thermalResult}
+                topologyId={topologyId}
+                onSelectTopology={setTopologyId}
+                t={t}
+              />
+            </Suspense>
 
             <div className="panel-body">
               <div className="kpi-grid">
@@ -331,7 +424,8 @@ export const App: React.FC = () => {
                     {telemetry.hbm4_max_c.toFixed(1)} C
                   </span>
                   <span className="kpi-sub">
-                    {t.refreshLabel}: {telemetry.hbm4_refresh_rate_multiplier.toFixed(0)}x ({t.limitLabel} 85C)
+                    {t.refreshLabel}: {telemetry.hbm4_refresh_rate_multiplier.toFixed(0)}x (
+                    {t.limitLabel} 85C)
                   </span>
                 </div>
 
@@ -341,8 +435,8 @@ export const App: React.FC = () => {
                     {pb.total_package_power_w.toFixed(0)} W
                   </span>
                   <span className="kpi-sub">
-                    {pb.compute_tdp_w.toFixed(0)}W {t.logicLabel} + {pb.hbm4_total_w.toFixed(0)}W HBM4 +{' '}
-                    {pb.ucie_bridges_w.toFixed(1)}W UCIE
+                    {pb.compute_tdp_w.toFixed(0)}W {t.logicLabel} + {pb.hbm4_total_w.toFixed(0)}W
+                    HBM4 + {pb.ucie_bridges_w.toFixed(1)}W UCIE
                   </span>
                 </div>
 
@@ -352,16 +446,17 @@ export const App: React.FC = () => {
                     {pb.compute_power_density_w_cm2.toFixed(1)}
                   </span>
                   <span className="kpi-sub">
-                    W/cm2 | {conv.iterations} {t.sorItersLabel} (ERR {conv.energy_balance_error_w.toExponential(1)}W)
+                    W/cm2 | {conv.iterations} {t.sorItersLabel} (ERR{' '}
+                    {conv.energy_balance_error_w.toExponential(1)}W)
                   </span>
                 </div>
               </div>
 
-              {/* Dynamic Thermal & HBM4 Coupling Alarms */}
               {telemetry.thermal_throttling_tripped && (
                 <div className="alarm-banner alarm-crimson">
                   <strong>
-                    {t.alarmThrottleTitle} // TJ_MAX = {telemetry.tj_max_c.toFixed(2)} C &gt; 105.0 C
+                    {t.alarmThrottleTitle} // TJ_MAX = {telemetry.tj_max_c.toFixed(2)} C &gt; 105.0
+                    C
                   </strong>
                   <span>{t.alarmThrottleDesc}</span>
                 </div>
@@ -388,7 +483,6 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              {/* Cooling Mode Comparison Matrix */}
               <div className="table-scroll-wrap">
                 <table className="eda-table">
                   <thead>
@@ -447,7 +541,6 @@ export const App: React.FC = () => {
             </div>
           </section>
 
-          {/* Right Column: Controls + 16x16 FEA Contour Probe */}
           <aside className="side-column">
             <section className="panel">
               <div className="panel-header">
@@ -568,242 +661,100 @@ export const App: React.FC = () => {
         </main>
       )}
 
-      {/* TAB 02: 300MM WAFER YIELD & DISAGGREGATION FINOPS */}
+      {/* TAB 02: 300MM WAFER YIELD & DISAGGREGATION FINOPS (LAZY) */}
       {activeTab === 'wafer' && (
-        <main className="workbench-grid-two">
-          <section className="panel">
-            <div className="panel-header">
-              <h2 className="panel-title">{t.panelWaferMapTitle}</h2>
-              <button
-                type="button"
-                className="hud-btn active-cyan"
-                onClick={() => setWaferSeedIdx((i) => (i + 1) % WAFER_SEEDS.length)}
-              >
-                {t.btnCycleSeed} #{waferSeedIdx + 1}
-              </button>
-            </div>
-
-            <div className="panel-body">
-              <div className="control-group">
-                <div className="control-label-row">
-                  <span>{t.ctrlFoundryNode}</span>
-                  <span className="control-val">
-                    WAFER: ${PROCESS_NODES[nodeId].wafer_cost_usd.toLocaleString()} | ALPHA ={' '}
-                    {PROCESS_NODES[nodeId].clustering_alpha}
-                  </span>
-                </div>
-                <div className="segmented-row">
-                  {(['5nm_finfet', '3nm_gaa', '2nm_gaa'] as ProcessNodeId[]).map((nid) => (
-                    <button
-                      key={nid}
-                      type="button"
-                      className={`seg-btn ${nodeId === nid ? 'active-euv' : ''}`}
-                      onClick={() => handleNodeChange(nid)}
-                    >
-                      {PROCESS_NODES[nid].label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="control-group">
-                <div className="control-label-row">
-                  <span>{t.ctrlInspectedDie}</span>
-                  <span className="control-val">
-                    {TOPOLOGIES[topologyId].single_die_area_mm2} mm2 / DIE
-                  </span>
-                </div>
-                <div className="segmented-row">
-                  {(['monolithic_814', 'dual_410', 'quad_205'] as TopologyId[]).map((tid) => (
-                    <button
-                      key={tid}
-                      type="button"
-                      className={`seg-btn ${topologyId === tid ? 'active' : ''}`}
-                      onClick={() => setTopologyId(tid)}
-                    >
-                      {TOPOLOGIES[tid].label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="control-group">
-                <div className="control-label-row">
-                  <span>{t.ctrlDefectDensity}</span>
-                  <span className="control-val">{d0PerCm2.toFixed(2)} def/cm2</span>
-                </div>
-                <input
-                  type="range"
-                  min={5}
-                  max={45}
-                  step={1}
-                  value={Math.round(d0PerCm2 * 100)}
-                  onChange={(e) => setD0PerCm2(Number(e.target.value) / 100)}
-                  className="eda-slider"
-                  aria-label="Wafer Defect Density D0"
-                />
-                <div className="slider-ticks mono">
-                  <span>0.05 (MATURE)</span>
-                  <span>0.14 (3nm HVM)</span>
-                  <span>0.24 (2nm RAMP)</span>
-                  <span>0.45 (RISK)</span>
-                </div>
-              </div>
-
-              <WaferYieldSvg wafer={waferAnalysis} t={t} />
-            </div>
-          </section>
-
-          <section className="panel">
-            <div className="panel-header">
-              <h2 className="panel-title">{t.panelFinopsTitle}</h2>
-              <span className="panel-meta text-emerald">
-                4x: -{waferAnalysis.quad_disaggregation_savings_pct.toFixed(1)}%
-              </span>
-            </div>
-
-            <div className="panel-body">
-              <div className="kpi-grid-3">
-                <div className="kpi-card">
-                  <span className="kpi-label">{t.kpiNbYield}</span>
-                  <span className="kpi-value text-emerald">
-                    {(waferAnalysis.selected.negative_binomial_yield * 100).toFixed(1)}%
-                  </span>
-                  <span className="kpi-sub">
-                    MURPHY: {(waferAnalysis.selected.murphy_yield * 100).toFixed(1)}%
-                  </span>
-                </div>
-
-                <div className="kpi-card">
-                  <span className="kpi-label">{t.kpiCostPerDie}</span>
-                  <span className="kpi-value text-cyan">
-                    ${waferAnalysis.selected.cost_per_good_die_usd.toFixed(0)}
-                  </span>
-                  <span className="kpi-sub">
-                    {waferAnalysis.selected.expected_good_dies_per_wafer.toFixed(1)} KGD / WAFER
-                  </span>
-                </div>
-
-                <div className="kpi-card">
-                  <span className="kpi-label">{t.kpiGoodPkgCost}</span>
-                  <span className="kpi-value text-euv">
-                    ${waferAnalysis.selected.total_cost_per_good_package_usd.toFixed(0)}
-                  </span>
-                  <span className="kpi-sub">
-                    {waferAnalysis.selected.transistor_count_billions.toFixed(1)}B TR
-                  </span>
-                </div>
-              </div>
-
-              <DisaggregationCostChart wafer={waferAnalysis} t={t} />
-
-              <div className="table-scroll-wrap">
-                <table className="eda-table">
-                  <thead>
-                    <tr>
-                      <th>{t.tblTopology}</th>
-                      <th className="num-right">DPW</th>
-                      <th className="num-right">{t.tblNbYield}</th>
-                      <th className="num-right">{t.tblMurphy}</th>
-                      <th className="num-right">{t.tblGoodPkg}</th>
-                      <th className="num-right">{t.tblVsMono}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(['monolithic_814', 'dual_410', 'quad_205'] as TopologyId[]).map((tid) => {
-                      const row = waferAnalysis.comparisons[tid];
-                      return (
-                        <tr
-                          key={tid}
-                          className={tid === topologyId ? 'row-highlight' : ''}
-                          onClick={() => setTopologyId(tid)}
-                          style={{ cursor: 'pointer' }}
-                        >
-                          <td>{row.label}</td>
-                          <td className="num-right">{row.gross_dies_per_wafer}</td>
-                          <td className="num-right">
-                            {(row.negative_binomial_yield * 100).toFixed(1)}%
-                          </td>
-                          <td className="num-right">{(row.murphy_yield * 100).toFixed(1)}%</td>
-                          <td className="num-right">
-                            ${row.total_cost_per_good_package_usd.toFixed(2)}
-                          </td>
-                          <td
-                            className={`num-right ${
-                              row.cost_reduction_vs_monolithic_pct > 0
-                                ? 'text-emerald'
-                                : 'text-crimson'
-                            }`}
-                          >
-                            {row.cost_reduction_vs_monolithic_pct > 0
-                              ? `-${row.cost_reduction_vs_monolithic_pct.toFixed(1)}%`
-                              : t.baselineLabel}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="alarm-banner alarm-emerald">
-                <strong>
-                  {t.verdictDisaggTitle} // {PROCESS_NODES[nodeId].label} @ D0={d0PerCm2.toFixed(2)}
-                </strong>
-                <span>
-                  {t.verdictDisaggBody} (
-                  {(waferAnalysis.comparisons.monolithic_814.negative_binomial_yield * 100).toFixed(
-                    1
-                  )}
-                  % -&gt;{' '}
-                  {(waferAnalysis.comparisons.quad_205.negative_binomial_yield * 100).toFixed(1)}%,
-                  ${waferAnalysis.comparisons.monolithic_814.total_cost_per_good_package_usd.toFixed(0)}{' '}
-                  -&gt; ${waferAnalysis.comparisons.quad_205.total_cost_per_good_package_usd.toFixed(0)}
-                  , -{waferAnalysis.quad_disaggregation_savings_pct.toFixed(1)}%).
-                </span>
-              </div>
-            </div>
-          </section>
+        <main>
+          <Suspense
+            fallback={<LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
+          >
+            <WaferYieldPanel
+              waferAnalysis={waferAnalysis}
+              nodeId={nodeId}
+              onChangeNode={handleNodeChange}
+              topologyId={topologyId}
+              onSelectTopology={setTopologyId}
+              d0PerCm2={d0PerCm2}
+              onChangeD0={setD0PerCm2}
+              waferSeedIdx={waferSeedIdx}
+              onCycleSeed={() => setWaferSeedIdx((i) => (i + 1) % WAFER_SEEDS.length)}
+              t={t}
+            />
+          </Suspense>
         </main>
       )}
 
-      {/* TAB 03: UCIE 2.0 INTERCONNECT & DEF FLOORPLAN EXPORT */}
+      {/* TAB 03: UCIE 2.0 INTERCONNECT & DEF FLOORPLAN EXPORT (LAZY) */}
       {activeTab === 'ucie' && (
         <main>
-          <UcieDefExportPanel
-            signoff={signoffReport}
-            ucieTier={ucieTier}
-            onSelectUcieTier={setUcieTier}
-            ucieDataRate={ucieDataRate}
-            onChangeUcieDataRate={setUcieDataRate}
-            ucieUtilization={ucieUtilization}
-            onChangeUcieUtilization={setUcieUtilization}
-            t={t}
-          />
+          <Suspense
+            fallback={<LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
+          >
+            <UcieDefExportPanel
+              signoff={signoffReport}
+              ucieTier={ucieTier}
+              onSelectUcieTier={setUcieTier}
+              ucieDataRate={ucieDataRate}
+              onChangeUcieDataRate={setUcieDataRate}
+              ucieUtilization={ucieUtilization}
+              onChangeUcieUtilization={setUcieUtilization}
+              t={t}
+            />
+          </Suspense>
         </main>
       )}
 
-      {/* TAB 04: IR-DROP POWER DELIVERY (BSPDN) & ELECTROMIGRATION (EM) SIGN-OFF */}
+      {/* TAB 04: IR-DROP POWER DELIVERY (BSPDN) & EM SIGN-OFF (LAZY) */}
       {activeTab === 'power' && (
         <main>
-          <BspdnPowerEmPanel
-            powerSignoff={powerSignoff}
-            pdnArch={pdnArch}
-            onSelectPdnArch={setPdnArch}
-            vddV={vddV}
-            onChangeVddV={setVddV}
-            computeTdpW={computeTdpW}
-            onChangeComputeTdpW={setComputeTdpW}
-            syncFeaTj={syncFeaTj}
-            onToggleSyncFeaTj={setSyncFeaTj}
-            feaTjMaxC={thermalResult.telemetry.tj_max_c}
-            manualTjC={manualTjC}
-            onChangeManualTjC={setManualTjC}
-            diDtBurst={diDtBurst}
-            onChangeDiDtBurst={setDiDtBurst}
-            onApplyPreset={applyPowerPreset}
-            t={t}
-          />
+          <Suspense
+            fallback={<LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
+          >
+            <BspdnPowerEmPanel
+              powerSignoff={powerSignoff}
+              pdnArch={pdnArch}
+              onSelectPdnArch={setPdnArch}
+              vddV={vddV}
+              onChangeVddV={setVddV}
+              computeTdpW={computeTdpW}
+              onChangeComputeTdpW={setComputeTdpW}
+              syncFeaTj={syncFeaTj}
+              onToggleSyncFeaTj={setSyncFeaTj}
+              feaTjMaxC={thermalResult.telemetry.tj_max_c}
+              manualTjC={manualTjC}
+              onChangeManualTjC={setManualTjC}
+              diDtBurst={diDtBurst}
+              onChangeDiDtBurst={setDiDtBurst}
+              onApplyPreset={applyPowerPreset}
+              t={t}
+            />
+          </Suspense>
+        </main>
+      )}
+
+      {/* TAB 05: HIGH-NA EUV (0.55 NA) & COWOS-L CTE WARPAGE (LAZY) */}
+      {activeTab === 'highna' && (
+        <main>
+          <Suspense
+            fallback={<LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
+          >
+            <HighNaWarpagePanel
+              result={highNaResult}
+              lithoNodeId={lithoNodeId}
+              onSelectLithoNode={setLithoNodeId}
+              waferVolumeK={waferVolumeK}
+              onChangeWaferVolumeK={setWaferVolumeK}
+              doseMjCm2={doseMjCm2}
+              onChangeDoseMjCm2={setDoseMjCm2}
+              reticleMult={reticleMult}
+              onChangeReticleMult={setReticleMult}
+              substrateType={substrateType}
+              onSelectSubstrate={setSubstrateType}
+              reflowTempC={reflowTempC}
+              onChangeReflowTempC={setReflowTempC}
+              onApplyPreset={applyHighNaPreset}
+              t={t}
+            />
+          </Suspense>
         </main>
       )}
 

@@ -9,31 +9,38 @@ from pydantic import BaseModel, Field
 from app.silicon_physics import (
     COOLING_MODES,
     DEFAULT_HBM4_POWER_PER_STACK_W,
+    DEFAULT_REFLOW_TEMP_C,
+    LITHO_NODES,
     PDN_ARCHITECTURES,
     PROCESS_NODES,
+    SUBSTRATE_SPECS,
     TOPOLOGIES,
     UCIE_TIERS,
     VDD_NOMINAL_V,
     CoolingModeId,
+    LithoNodeId,
     PdnArchitectureId,
     ProcessNodeId,
+    SubstrateTypeId,
     TopologyId,
     UciePackageTierId,
     analyze_bspdn_power_signoff,
     analyze_wafer_yield,
     build_silicon_signoff,
     calculate_ucie_interconnect,
+    evaluate_high_na_and_warpage,
     solve_thermal_grid,
 )
 
 app = FastAPI(
     title="Synth-Chip-Silicon EDA API",
     description=(
-        "3nm GAA Chiplet Floorplan, 2.5D CoWoS-L Steady-State Thermal FEA, "
-        "UCIe 2.0 Interconnect, 300mm Wafer Yield Disaggregation, and "
-        "BSPDN IR-Drop / Black's Equation Electromigration Sign-Off API."
+        "3nm/2nm/A14 Chiplet Floorplan, 2.5D CoWoS-L Steady-State Thermal FEA, "
+        "UCIe 2.0 Interconnect, 300mm Wafer Yield Disaggregation, "
+        "BSPDN IR-Drop / Black's Equation EM Sign-Off, and "
+        "0.55 NA High-NA EUV Lithography & CoWoS-L CTE Warpage API."
     ),
-    version="2.0.0",
+    version="3.0.0",
 )
 
 app.add_middleware(
@@ -89,17 +96,28 @@ class BspdnSignoffRequest(BaseModel):
     di_dt_burst_factor: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
+class HighNaWarpageRequest(BaseModel):
+    litho_node_id: LithoNodeId = Field(default="2nm_n2")
+    wafer_volume_k: float = Field(default=25.0, ge=1.0, le=250.0)
+    dose_mj_cm2: float = Field(default=55.0, ge=30.0, le=90.0)
+    reticle_multiplier: float = Field(default=4.5, ge=1.0, le=5.5)
+    substrate_type: SubstrateTypeId = Field(default="organic_cowos_l")
+    reflow_temp_c: float = Field(default=DEFAULT_REFLOW_TEMP_C, ge=120.0, le=300.0)
+
+
 @app.get("/health")
 def health() -> dict[str, object]:
     return {
         "status": "ok",
         "service": "silicon-eda-python",
-        "version": "2.0.0",
+        "version": "3.0.0",
         "supported_nodes": list(PROCESS_NODES.keys()),
         "supported_topologies": list(TOPOLOGIES.keys()),
         "supported_cooling_modes": list(COOLING_MODES.keys()),
         "supported_ucie_tiers": list(UCIE_TIERS.keys()),
         "supported_pdn_architectures": list(PDN_ARCHITECTURES.keys()),
+        "supported_litho_nodes": list(LITHO_NODES.keys()),
+        "supported_substrates": list(SUBSTRATE_SPECS.keys()),
     }
 
 
@@ -159,4 +177,16 @@ def bspdn_signoff_endpoint(req: BspdnSignoffRequest) -> dict[str, object]:
         vdd_v=req.vdd_v,
         tj_c=req.tj_c,
         di_dt_burst_factor=req.di_dt_burst_factor,
+    )
+
+
+@app.post("/api/v1/litho/high-na-warpage")
+def high_na_warpage_endpoint(req: HighNaWarpageRequest) -> dict[str, object]:
+    return evaluate_high_na_and_warpage(
+        litho_node_id=req.litho_node_id,
+        wafer_volume_k=req.wafer_volume_k,
+        dose_mj_cm2=req.dose_mj_cm2,
+        reticle_multiplier=req.reticle_multiplier,
+        substrate_type=req.substrate_type,
+        reflow_temp_c=req.reflow_temp_c,
     )

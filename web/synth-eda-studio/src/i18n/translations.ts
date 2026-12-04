@@ -20,6 +20,10 @@ export interface EdaTranslations {
   tab03Sub: string;
   tab04Title: string;
   tab04Sub: string;
+  tab05Title: string;
+  tab05Sub: string;
+  skeletonLoading: string;
+  skeletonSub: string;
 
   // Tab 01: Thermal
   panel3dTitle: string;
@@ -173,6 +177,48 @@ export interface EdaTranslations {
   alarmPdnCritTitle: string;
   alarmPdnCritBody: string;
 
+  // Tab 05: High-NA EUV & CoWoS Warpage
+  panelHighNaCtrlTitle: string;
+  ctrlLithoNode: string;
+  ctrlWaferVolume: string;
+  ctrlEuvDose: string;
+  ctrlReticleMult: string;
+  ctrlSubstrateArch: string;
+  ctrlReflowTemp: string;
+  ctrlTapeoutPresets: string;
+  presetA14OrganicFail: string;
+  presetA14GlassPass: string;
+  preset3nmCrossover: string;
+  panelHighNaMatrixTitle: string;
+  kpiRayleighCd: string;
+  kpiMaskReduction: string;
+  kpiStochasticEpe: string;
+  kpiReflowWarpage: string;
+  panelHighNaChartTitle: string;
+  panelWarpageChartTitle: string;
+  chartHighNaXAxis: string;
+  chartHighNaYAxis: string;
+  chartWarpageXAxis: string;
+  chartWarpageYAxis: string;
+  chartJedecLimit: string;
+  tblLithoNode: string;
+  tblPitch: string;
+  tblMasks: string;
+  tblEpe: string;
+  tblWaferCost: string;
+  tblWinner: string;
+  panelTapeoutExportTitle: string;
+  btnExportTapeoutJson: string;
+  copiedTapeoutJson: string;
+  alarmTapeoutPassTitle: string;
+  alarmTapeoutPassBody: string;
+  alarmWarpageFailTitle: string;
+  alarmWarpageFailBody: string;
+  alarmEpeWarnTitle: string;
+  alarmEpeWarnBody: string;
+  alarmTapeoutCritTitle: string;
+  alarmTapeoutCritBody: string;
+
   // Footer
   footerLeft: string;
   footerRight: string;
@@ -180,9 +226,9 @@ export interface EdaTranslations {
 
 export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
   en: {
-    brandKicker: 'SYNTH-CHIP-SILICON // TSMC CLEANROOM LITHOGRAPHY EDA STUDIO v2.0',
+    brandKicker: 'SYNTH-CHIP-SILICON // TSMC CLEANROOM LITHOGRAPHY EDA STUDIO v3.0',
     brandTitle:
-      '3nm GAA Chiplet Floorplan, 2.5D CoWoS-L Thermal FEA, 300mm Wafer Yield & BSPDN Sign-Off',
+      '3nm/2nm/A14 Chiplet Floorplan, CoWoS-L Thermal FEA, BSPDN & High-NA EUV Warpage Studio',
     pillNode: 'NODE',
     pillTjMax: 'TJ_MAX',
     pillHbm4Max: 'HBM4_MAX',
@@ -190,14 +236,18 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     pillIrDrop: 'IR-DROP',
     langToggleLabel: 'Toggle English / Vietnamese interface',
 
-    tab01Title: '01 // 3D COWOS PACKAGE & THERMAL FEA',
-    tab01Sub: '16x16 GAUSS-SEIDEL SOR',
-    tab02Title: '02 // 300MM WAFER YIELD FINOPS',
+    tab01Title: '01 // 3D COWOS & THERMAL FEA',
+    tab01Sub: '16x16 GAUSS-SEIDEL',
+    tab02Title: '02 // 300MM WAFER FINOPS',
     tab02Sub: 'NEG-BINOMIAL / MURPHY',
-    tab03Title: '03 // UCIE 2.0 & DEF 5.8 EXPORT',
+    tab03Title: '03 // UCIE 2.0 & DEF 5.8',
     tab03Sub: 'LSI BRIDGE + FLOORPLAN',
-    tab04Title: '04 // IR-DROP (BSPDN) & EM SIGN-OFF',
+    tab04Title: '04 // IR-DROP (BSPDN) & EM',
     tab04Sub: "POWERVIA / BLACK'S MTTF",
+    tab05Title: '05 // HIGH-NA EUV & WARPAGE',
+    tab05Sub: '0.55 NA / GLASS CORE',
+    skeletonLoading: 'LOADING CLEANROOM LITHOGRAPHY MODULE...',
+    skeletonSub: 'CODE-SPLIT ASYNC CHUNK // OWASP STRICT CSP VERIFIED',
 
     panel3dTitle: '2.5D COWOS-L SILICON PACKAGE // LIVE 3D THERMAL DIFFUSION FIELD',
     totalSuffix: 'TOTAL',
@@ -354,16 +404,61 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     alarmPdnCritBody:
       'High-current kilowatt compute silicon cannot close timing or survive 10-year EM on congested frontside BEOL. Backside Power Delivery (BSPDN) is mandatory.',
 
+    panelHighNaCtrlTitle: 'HIGH-NA EUV (0.55 NA) & COWOS-L WARPAGE CONTROL DECK',
+    ctrlLithoNode: 'EUV LITHOGRAPHY NODE (13.5nm SOURCE)',
+    ctrlWaferVolume: 'WAFER PRODUCTION VOLUME (NRE AMORTIZATION)',
+    ctrlEuvDose: 'EUV PHOTON EXPOSURE DOSE (STOCHASTIC EPE)',
+    ctrlReticleMult: 'COWOS-L RETICLE PACKAGE MULTIPLIER',
+    ctrlSubstrateArch: 'INTERPOSER / PACKAGE SUBSTRATE CORE',
+    ctrlReflowTemp: 'C4 SOLDER REFLOW PEAK TEMPERATURE',
+    ctrlTapeoutPresets: 'TAPE-OUT LITHO & WARPAGE SCENARIOS',
+    presetA14OrganicFail: '5.5x ORGANIC FAIL',
+    presetA14GlassPass: 'A14 5.5x GLASS PASS',
+    preset3nmCrossover: '3nm LOW-VOL CROSS',
+    panelHighNaMatrixTitle: '0.33 NA LOW-NA VS 0.55 NA HIGH-NA & WARPAGE MATRIX',
+    kpiRayleighCd: 'RAYLEIGH CD (k1=0.32)',
+    kpiMaskReduction: 'HIGH-NA MASK REDUCTION',
+    kpiStochasticEpe: 'STOCHASTIC EPE (HIGH-NA)',
+    kpiReflowWarpage: '260C REFLOW WARPAGE',
+    panelHighNaChartTitle: 'HIGH-NA VS LOW-NA AMORTIZED WAFER COST CROSSOVER',
+    panelWarpageChartTitle: 'COWOS-L THERMAL WARPAGE VS RETICLE SIZE (1.0x -> 5.5x)',
+    chartHighNaXAxis: 'WAFER VOLUME (THOUSAND WAFERS)',
+    chartHighNaYAxis: 'AMORTIZED $/WAFER',
+    chartWarpageXAxis: 'COWOS-L RETICLE MULTIPLIER (1.0x -> 5.5x)',
+    chartWarpageYAxis: 'WARPAGE (MICRONS)',
+    chartJedecLimit: '150 um JEDEC COLD-JOINT / NWO LIMIT',
+    tblLithoNode: 'NODE',
+    tblPitch: 'PITCH',
+    tblMasks: '0.33 -> 0.55 MASKS',
+    tblEpe: 'EPE (nm)',
+    tblWaferCost: '$/WAFER (0.55 NA)',
+    tblWinner: 'OPTICS WINNER',
+    panelTapeoutExportTitle: 'HIGH-NA EUV & WARPAGE TAPE-OUT SIGN-OFF ARTIFACT',
+    btnExportTapeoutJson: 'EXPORT TAPE-OUT .JSON',
+    copiedTapeoutJson: 'TAPE-OUT JSON COPIED',
+    alarmTapeoutPassTitle: 'TAPE-OUT SIGN-OFF READY // HIGH-NA EUV + COPLANARITY PASS',
+    alarmTapeoutPassBody:
+      '0.55 NA single-expose clears stochastic EPE (< 2.0 nm) and selected substrate holds C4 reflow thermal warpage cleanly below the 150 um JEDEC cold-joint / non-wet open limit.',
+    alarmWarpageFailTitle: 'C4 MICRO-BUMP COLD-JOINT / NON-WET OPEN RISK (> 150 um)',
+    alarmWarpageFailBody:
+      'Organic ABF CTE mismatch (15.5 vs 2.6 ppm/C Si) warps multi-reticle CoWoS-L interposers past the 150 um JEDEC limit during 260 C reflow. Switch to Glass Core TGV substrate to slash warpage by ~82%.',
+    alarmEpeWarnTitle: 'STOCHASTIC EDGE-PLACEMENT-ERROR WARNING (> 2.0 nm)',
+    alarmEpeWarnBody:
+      'Low photon exposure dose elevates stochastic shot-noise EPE above 2.0 nm at A14 pitch. Raise EUV dose >= 45 mJ/cm2 to suppress bridging/pinching defects.',
+    alarmTapeoutCritTitle: 'CRITICAL TAPE-OUT BLOCK // BOTH EPE (>2nm) & WARPAGE (>150um) FAILED',
+    alarmTapeoutCritBody:
+      'Unacceptable stochastic EPE and severe C4 solder reflow warpage block tape-out. Increase EUV exposure dose and migrate package core to Glass Core TGV substrate.',
+
     footerLeft:
-      'SYNTH-CHIP-SILICON v2.0 // DETERMINISTIC TS BROWSER TWIN + PYTHON 3.12 FASTAPI EDA BACKEND',
+      'SYNTH-CHIP-SILICON v3.0 // REACT.LAZY TS TWIN + PYTHON 3.12 FASTAPI EDA BACKEND (OWASP CSP)',
     footerRight:
-      '300mm WAFER // 2.5D COWOS-L 16x16 FEA // UCIE 2.0 // BSPDN IR-DROP & BLACK EM SIGN-OFF',
+      '300mm WAFER // COWOS-L FEA // UCIE 2.0 // BSPDN EM // 0.55 NA HIGH-NA EUV & GLASS CORE WARPAGE',
   },
 
   vi: {
-    brandKicker: 'SYNTH-CHIP-SILICON // PHONG SACH QUANG KHAC TSMC EDA STUDIO v2.0',
+    brandKicker: 'SYNTH-CHIP-SILICON // PHONG SACH QUANG KHAC TSMC EDA STUDIO v3.0',
     brandTitle:
-      'San Chiplet GAA 3nm, Mo phong Nhiet FEA CoWoS-L 2.5D, Wafer 300mm & Ky duyet Nguon BSPDN',
+      'San Chiplet 3nm/2nm/A14, FEA CoWoS-L, Nguon BSPDN & Quang khac High-NA EUV / Cong venh',
     pillNode: 'TIEN TRINH',
     pillTjMax: 'NHIET TJ_MAX',
     pillHbm4Max: 'NHIET HBM4',
@@ -371,14 +466,18 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     pillIrDrop: 'SUT AP IR',
     langToggleLabel: 'Chuyen doi ngon ngu Anh / Viet',
 
-    tab01Title: '01 // GOI 3D COWOS & MO PHONG NHIET FEA',
+    tab01Title: '01 // 3D COWOS & FEA NHIET',
     tab01Sub: 'LUOI 16x16 GAUSS-SEIDEL',
-    tab02Title: '02 // HIEU SUAT WAFER 300MM & CHI PHI',
+    tab02Title: '02 // HIEU SUAT WAFER 300MM',
     tab02Sub: 'NHI THUC AM / MURPHY',
-    tab03Title: '03 // LIEN KET UCIE 2.0 & XUAT DEF 5.8',
+    tab03Title: '03 // UCIE 2.0 & XUAT DEF 5.8',
     tab03Sub: 'CAU LSI + BAN VE SAN',
-    tab04Title: '04 // SUT AP IR (BSPDN) & DIEN DI EM',
+    tab04Title: '04 // SUT AP IR (BSPDN) & EM',
     tab04Sub: 'POWERVIA / PHUONG TRINH BLACK',
+    tab05Title: '05 // HIGH-NA EUV & CONG VENH',
+    tab05Sub: '0.55 NA / LOI THUY TINH',
+    skeletonLoading: 'DANG NAP PHAN HE QUANG KHAC PHONG SACH...',
+    skeletonSub: 'TACH MA BAO MAT REACT.LAZY // CHUAN OWASP CSP',
 
     panel3dTitle: 'GOI SILICON 2.5D COWOS-L // TRUONG KHUYET TAN NHIET 3D THOI GIAN THUC',
     totalSuffix: 'TONG',
@@ -535,9 +634,54 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     alarmPdnCritBody:
       'Chip AI cong suat kilowatt khong the dong timing hoac dat do ben 10 nam tren mang cap nguon mat truoc FSPDN. Kien truc cap nguon mat sau BSPDN la bat buoc.',
 
+    panelHighNaCtrlTitle: 'DIEU KHIEN QUANG KHAC HIGH-NA EUV (0.55 NA) & CONG VENH COWOS-L',
+    ctrlLithoNode: 'TIEN TRINH QUANG KHAC EUV (NGUON 13.5nm)',
+    ctrlWaferVolume: 'SAN LUONG WAFER (KHAU HAO CHI PHI MAT NA NRE)',
+    ctrlEuvDose: 'LIEU CHIEU PHOTON EUV (SAI SO EPE NGAU NHIEN)',
+    ctrlReticleMult: 'HE SO BOI KICH THUOC RETICLE COWOS-L',
+    ctrlSubstrateArch: 'LOI DE DONG GOI / INTERPOSER',
+    ctrlReflowTemp: 'NHIET DO HAN CHAY C4 REFLOW',
+    ctrlTapeoutPresets: 'KICH BAN KY DUYET TAPE-OUT NHANH',
+    presetA14OrganicFail: '5.5x HUU CO LOI',
+    presetA14GlassPass: 'A14 5.5x THUY TINH DAT',
+    preset3nmCrossover: '3nm DIEM HOA VON',
+    panelHighNaMatrixTitle: 'SO SANH 0.33 NA VS 0.55 NA HIGH-NA & DO CONG VENH',
+    kpiRayleighCd: 'DO PHAN GIAI RAYLEIGH',
+    kpiMaskReduction: 'GIAM SO MAT NA HIGH-NA',
+    kpiStochasticEpe: 'SAI SO EPE (HIGH-NA)',
+    kpiReflowWarpage: 'CONG VENH HAN 260C',
+    panelHighNaChartTitle: 'DIEM GIAO CHI PHI WAFER: 0.55 NA HIGH-NA VS 0.33 NA',
+    panelWarpageChartTitle: 'CONG VENH NHIET COWOS-L THEO CO RETICLE (1.0x -> 5.5x)',
+    chartHighNaXAxis: 'SAN LUONG SAN XUAT (NGHIN WAFER)',
+    chartHighNaYAxis: 'CHI PHI $/WAFER',
+    chartWarpageXAxis: 'BOI SO RETICLE COWOS-L (1.0x -> 5.5x)',
+    chartWarpageYAxis: 'CONG VENH (MICROMET)',
+    chartJedecLimit: 'NGUONG JEDEC 150 um (LOI MOI HAN LANH / NWO)',
+    tblLithoNode: 'TIEN TRINH',
+    tblPitch: 'BUOC KIM LOAI',
+    tblMasks: 'MAT NA 0.33->0.55',
+    tblEpe: 'EPE (nm)',
+    tblWaferCost: '$/WAFER (0.55)',
+    tblWinner: 'QUANG HOC TOI UU',
+    panelTapeoutExportTitle: 'HO SO KY DUYET TAPE-OUT HIGH-NA EUV & CONG VENH',
+    btnExportTapeoutJson: 'XUAT TAPE-OUT .JSON',
+    copiedTapeoutJson: 'DA CHEP TAPE-OUT JSON',
+    alarmTapeoutPassTitle: 'SAN SANG TAPE-OUT // DAT QUANG KHAC HIGH-NA & DO PHANG JEDEC',
+    alarmTapeoutPassBody:
+      'Chieu don 0.55 NA dat nguong EPE (< 2.0 nm) va de dong goi giu cong venh han 260 C duoi nguong 150 um JEDEC an toan cho moi han C4.',
+    alarmWarpageFailTitle: 'NGUY CO MOI HAN LANH / HO MACH C4 (> 150 um JEDEC)',
+    alarmWarpageFailBody:
+      'Chenh lech CTE de huu co ABF (15.5 vs 2.6 ppm/C Si) lam cong venh goi da reticle vuot 150 um khi han chay 260 C. Chuyen sang De Loi Thuy Tinh TGV de giam ~82% cong venh.',
+    alarmEpeWarnTitle: 'CANH BAO SAI SO DAT CANH NGAU NHIEN EPE (> 2.0 nm)',
+    alarmEpeWarnBody:
+      'Lieu chieu EUV thap lam tang nhieu hat photon EPE vuot 2.0 nm o buoc A14. Tang lieu chieu >= 45 mJ/cm2 de chong dinh mach.',
+    alarmTapeoutCritTitle: 'CHAN TAPE-OUT NGHIEM TRONG // CA EPE (>2nm) & CONG VENH (>150um) TRUOT',
+    alarmTapeoutCritBody:
+      'Sai so EPE cao va cong venh han chay nghiem trong chan quy trinh tape-out. Can tang lieu chieu EUV va chuyen sang De Loi Thuy Tinh TGV.',
+
     footerLeft:
-      'SYNTH-CHIP-SILICON v2.0 // MO PHONG TS DONG BO 1:1 + DICH VU PYTHON 3.12 FASTAPI EDA',
+      'SYNTH-CHIP-SILICON v3.0 // REACT.LAZY TS TWIN + PYTHON 3.12 FASTAPI EDA (CHUAN OWASP CSP)',
     footerRight:
-      'WAFER 300mm // FEA COWOS-L 16x16 // UCIE 2.0 // KY DUYET NGUON BSPDN & DIEN DI BLACK EM',
+      'WAFER 300mm // FEA COWOS-L // UCIE 2.0 // BSPDN EM // QUANG KHAC 0.55 NA & CONG VENH THUY TINH',
   },
 };

@@ -14,8 +14,13 @@ from app.silicon_physics import (
     BOLTZMANN_EV_PER_K,
     EFFECTIVE_WAFER_RADIUS_MM,
     EM_MTTF_TARGET_YEARS,
+    EUV_WAVELENGTH_NM,
     HBM4_REFRESH_LIMIT_C,
+    HIGH_NA_EUV,
     IR_DROP_TIMING_LIMIT_PCT,
+    JEDEC_WARPAGE_LIMIT_UM,
+    LOW_NA_EUV,
+    RAYLEIGH_K1_PRODUCTION,
     TJ_THROTTLE_LIMIT_C,
     TOPOLOGIES,
     VDD_NOMINAL_V,
@@ -26,10 +31,14 @@ from app.silicon_physics import (
     build_silicon_signoff,
     calculate_ucie_interconnect,
     compute_exact_wafer_dies,
+    compute_package_warpage_um,
+    evaluate_high_na_and_warpage,
     generate_def_floorplan,
     murphy_yield,
     negative_binomial_yield,
+    package_dimensions_from_reticle,
     poisson_yield,
+    rayleigh_cd_nm,
     solve_thermal_grid,
 )
 
@@ -626,7 +635,7 @@ def test_liberty_sdc_signoff_artifact_directives() -> None:
 
 def test_api_bspdn_signoff_endpoint_and_v2_health() -> None:
     health = client.get("/health").json()
-    assert health["version"] == "2.0.0"
+    assert health["version"] == "3.0.0"
     assert "bspdn_powervia" in health["supported_pdn_architectures"]
     assert "bspdn_tsmc_spr" in health["supported_pdn_architectures"]
 
@@ -681,3 +690,202 @@ def test_bspdn_domain_guards_raise_value_error() -> None:
         analyze_bspdn_power_signoff(tj_c=200.0)
     with pytest.raises(ValueError):
         analyze_bspdn_power_signoff(di_dt_burst_factor=3.0)
+
+
+# ---------------------------------------------------------------------------
+# 6. v3.0 High-NA EUV (0.55 NA, 13.5nm) & CoWoS-L Thermal Warpage Tests
+# ---------------------------------------------------------------------------
+
+
+def test_rayleigh_cd_resolution_scales_inversely_with_na() -> None:
+    cd_low = rayleigh_cd_nm(LOW_NA_EUV, RAYLEIGH_K1_PRODUCTION, EUV_WAVELENGTH_NM)
+    cd_high = rayleigh_cd_nm(HIGH_NA_EUV, RAYLEIGH_K1_PRODUCTION, EUV_WAVELENGTH_NM)
+    assert math.isclose(cd_low, RAYLEIGH_K1_PRODUCTION * 13.5 / 0.33, rel_tol=1e-12)
+    assert math.isclose(cd_high, RAYLEIGH_K1_PRODUCTION * 13.5 / 0.55, rel_tol=1e-12)
+    assert math.isclose(cd_high / cd_low, 0.33 / 0.55, rel_tol=1e-12)
+    assert cd_high < cd_low
+
+
+def test_high_na_enables_single_expose_across_3nm_2nm_and_a14() -> None:
+    res = evaluate_high_na_and_warpage(litho_node_id="a14_1p4nm")
+    for nid in ("3nm_n3e", "2nm_n2", "a14_1p4nm"):
+        node = res["litho_node_comparisons"][nid]
+        assert node["low_na_requires_multipatterning"] is True
+        assert node["high_na_single_expose_capable"] is True
+        assert node["high_na_k1_eff"] > node["low_na_k1_eff"]
+
+
+def test_high_na_mask_count_reduction_falls_in_30_to_42_pct_band() -> None:
+    res = evaluate_high_na_and_warpage(litho_node_id="2nm_n2")
+    n3 = res["litho_node_comparisons"]["3nm_n3e"]
+    n2 = res["litho_node_comparisons"]["2nm_n2"]
+    a14 = res["litho_node_comparisons"]["a14_1p4nm"]
+
+    for node in (n3, n2, a14):
+        assert 30.0 <= node["mask_reduction_pct"] <= 42.0
+    assert n3["mask_reduction_pct"] < n2["mask_reduction_pct"] < a14["mask_reduction_pct"]
+
+
+def test_high_na_slashes_stochastic_epe_across_all_nodes() -> None:
+    res = evaluate_high_na_and_warpage(litho_node_id="a14_1p4nm", dose_mj_cm2=55.0)
+    for nid in ("3nm_n3e", "2nm_n2", "a14_1p4nm"):
+        node = res["litho_node_comparisons"][nid]
+        assert node["high_na_epe_nm"] < node["low_na_epe_nm"]
+        assert node["epe_reduction_pct"] > 40.0
+
+
+def test_euv_dose_reduces_stochastic_epe_at_throughput_cost() -> None:
+    low_dose = evaluate_high_na_and_warpage(litho_node_id="2nm_n2", dose_mj_cm2=35.0)
+    high_dose = evaluate_high_na_and_warpage(litho_node_id="2nm_n2", dose_mj_cm2=85.0)
+    assert high_dose["selected_litho"]["high_na_epe_nm"] < low_dose["selected_litho"]["high_na_epe_nm"]
+    assert high_dose["selected_litho"]["high_na_wafer_cost_usd"] > low_dose["selected_litho"]["high_na_wafer_cost_usd"]
+
+
+def test_high_na_wafer_cost_crossover_favors_2nm_and_a14_over_3nm_hvm() -> None:
+    res = evaluate_high_na_and_warpage(litho_node_id="2nm_n2", wafer_volume_k=50.0, dose_mj_cm2=55.0)
+    n3 = res["litho_node_comparisons"]["3nm_n3e"]
+    n2 = res["litho_node_comparisons"]["2nm_n2"]
+    a14 = res["litho_node_comparisons"]["a14_1p4nm"]
+
+    # At 50k wafers, 3nm favors mature 0.33 NA while 2nm & A14 cross over decisively to 0.55 NA
+    assert n3["high_na_economically_favored"] is False
+    assert n2["high_na_economically_favored"] is True
+    assert a14["high_na_economically_favored"] is True
+    assert a14["high_na_wafer_savings_pct"] > n2["high_na_wafer_savings_pct"] > 0.0
+
+
+def test_3nm_low_volume_nre_amortization_crossover_exists() -> None:
+    low_vol = evaluate_high_na_and_warpage(litho_node_id="3nm_n3e", wafer_volume_k=4.0)
+    high_vol = evaluate_high_na_and_warpage(litho_node_id="3nm_n3e", wafer_volume_k=40.0)
+    assert low_vol["selected_litho"]["high_na_economically_favored"] is True
+    assert high_vol["selected_litho"]["high_na_economically_favored"] is False
+    assert 4.0 < low_vol["selected_litho"]["crossover_wafer_volume_k"] < 40.0
+
+
+def test_package_dimensions_span_26x33mm_to_100x120mm() -> None:
+    w1, h1, d1 = package_dimensions_from_reticle(1.0)
+    w55, h55, d55 = package_dimensions_from_reticle(5.5)
+    assert math.isclose(w1, 26.0, rel_tol=1e-9)
+    assert math.isclose(h1, 33.0, rel_tol=1e-9)
+    assert math.isclose(w55, 100.0, rel_tol=1e-9)
+    assert math.isclose(h55, 120.0, rel_tol=1e-9)
+    assert d55 > d1 * 3.5
+
+
+def test_cowos_organic_warpage_scales_monotonically_and_trips_150um_jedec_limit() -> None:
+    mults = [1.0, 2.0, 3.0, 4.0, 4.5, 5.5]
+    warps = [compute_package_warpage_um(m, "organic_cowos_l", 260.0) for m in mults]
+    for i in range(len(warps) - 1):
+        assert warps[i] < warps[i + 1]
+    assert warps[0] < JEDEC_WARPAGE_LIMIT_UM
+    assert warps[-2] > JEDEC_WARPAGE_LIMIT_UM
+    assert warps[-1] > 240.0
+
+
+def test_glass_core_substrate_slashes_warpage_below_150um_at_5p5x_reticle() -> None:
+    org = evaluate_high_na_and_warpage(reticle_multiplier=5.5, substrate_type="organic_cowos_l", reflow_temp_c=260.0)
+    gls = evaluate_high_na_and_warpage(reticle_multiplier=5.5, substrate_type="glass_core_substrate", reflow_temp_c=260.0)
+
+    assert org["warpage_summary"]["cold_joint_nwo_risk"] is True
+    assert org["warpage_summary"]["selected_warpage_um"] > JEDEC_WARPAGE_LIMIT_UM
+    assert org["tapeout_verdict"] == "SUBSTRATE_WARPAGE_FAIL"
+
+    assert gls["warpage_summary"]["cold_joint_nwo_risk"] is False
+    assert gls["warpage_summary"]["selected_warpage_um"] < 60.0
+    assert gls["warpage_summary"]["glass_core_warpage_reduction_pct"] > 78.0
+    assert gls["tapeout_verdict"] == "TAPEOUT_READY"
+
+
+def test_lower_reflow_temperature_reduces_cte_thermal_warpage_linearly() -> None:
+    w_low = compute_package_warpage_um(5.0, "organic_cowos_l", 180.0)
+    w_high = compute_package_warpage_um(5.0, "organic_cowos_l", 260.0)
+    assert w_low < w_high
+    assert math.isclose(w_low / w_high, (180.0 - 25.0) / (260.0 - 25.0), rel_tol=1e-9)
+
+
+def test_high_na_and_warpage_sweep_curves_integrity() -> None:
+    res = evaluate_high_na_and_warpage(litho_node_id="2nm_n2", reticle_multiplier=4.5)
+    vol_curve = res["volume_crossover_curve"]
+    warp_curve = res["warpage_reticle_curve"]
+
+    assert len(vol_curve) == 8
+    assert vol_curve[0]["wafer_volume_k"] == 5.0
+    assert vol_curve[-1]["wafer_volume_k"] == 100.0
+
+    assert len(warp_curve) == 10
+    assert warp_curve[0]["reticle_multiplier"] == 1.0
+    assert warp_curve[-1]["reticle_multiplier"] == 5.5
+    for i in range(len(warp_curve) - 1):
+        assert warp_curve[i]["organic_warpage_um"] < warp_curve[i + 1]["organic_warpage_um"]
+        assert warp_curve[i]["glass_core_warpage_um"] < warp_curve[i + 1]["glass_core_warpage_um"]
+
+
+def test_tapeout_verdict_critical_block_and_epe_warning() -> None:
+    # A14 at very low dose (30 mJ/cm2) pushes High-NA EPE > 2.0nm -> warning / critical block
+    epe_warn = evaluate_high_na_and_warpage(
+        litho_node_id="a14_1p4nm", dose_mj_cm2=30.0, reticle_multiplier=3.0, substrate_type="glass_core_substrate"
+    )
+    assert epe_warn["checks"]["high_na_epe_under_2nm"] is False
+    assert epe_warn["tapeout_verdict"] == "STOCHASTIC_EPE_WARNING"
+
+    crit = evaluate_high_na_and_warpage(
+        litho_node_id="a14_1p4nm", dose_mj_cm2=30.0, reticle_multiplier=5.5, substrate_type="organic_cowos_l"
+    )
+    assert crit["tapeout_verdict"] == "CRITICAL_TAPEOUT_BLOCK"
+
+
+def test_api_high_na_warpage_endpoint_and_v3_health() -> None:
+    health = client.get("/health").json()
+    assert health["version"] == "3.0.0"
+    assert "a14_1p4nm" in health["supported_litho_nodes"]
+    assert "glass_core_substrate" in health["supported_substrates"]
+
+    resp = client.post(
+        "/api/v1/litho/high-na-warpage",
+        json={
+            "litho_node_id": "a14_1p4nm",
+            "wafer_volume_k": 30.0,
+            "dose_mj_cm2": 60.0,
+            "reticle_multiplier": 5.5,
+            "substrate_type": "glass_core_substrate",
+            "reflow_temp_c": 260.0,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["tapeout_verdict"] == "TAPEOUT_READY"
+    assert data["checks"]["warpage_under_150um_jedec"] is True
+    assert data["selected_litho"]["mask_reduction_pct"] > 40.0
+
+
+def test_api_high_na_warpage_validation_rejects_bad_inputs() -> None:
+    bad_reticle = client.post(
+        "/api/v1/litho/high-na-warpage",
+        json={"reticle_multiplier": 9.0},
+    )
+    assert bad_reticle.status_code == 422
+
+    bad_node = client.post(
+        "/api/v1/litho/high-na-warpage",
+        json={"litho_node_id": "invalid_node"},
+    )
+    assert bad_node.status_code == 422
+
+    bad_reflow = client.post(
+        "/api/v1/litho/high-na-warpage",
+        json={"reflow_temp_c": 450.0},
+    )
+    assert bad_reflow.status_code == 422
+
+
+def test_high_na_and_warpage_domain_guards_raise_value_error() -> None:
+    with pytest.raises(ValueError):
+        rayleigh_cd_nm(0.0)
+    with pytest.raises(ValueError):
+        rayleigh_cd_nm(0.55, k1_factor=0.10)
+    with pytest.raises(ValueError):
+        package_dimensions_from_reticle(0.5)
+    with pytest.raises(ValueError):
+        compute_package_warpage_um(6.0, "organic_cowos_l")
+    with pytest.raises(ValueError):
+        evaluate_high_na_and_warpage(dose_mj_cm2=120.0)

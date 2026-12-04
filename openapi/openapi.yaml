@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: Synth-Chip-Silicon EDA API
-  version: 2.0.0
+  version: 3.0.0
   description: >-
     Deterministic semiconductor packaging, 2.5D CoWoS-L steady-state thermal diffusion FEA
     (16x16 Gauss-Seidel SOR), 300mm circular wafer Die-Per-Wafer (DPW) and Negative Binomial /
     Murphy yield FinOps, UCIe 2.0 die-to-die interconnect calculator, DEF 5.8 floorplan exporter,
-    and BSPDN vs FSPDN IR-Drop & Black's Equation Electromigration (EM) power integrity sign-off.
+    BSPDN vs FSPDN IR-Drop & Black's Equation Electromigration (EM) sign-off, and 0.55 NA High-NA
+    EUV lithography economics & CoWoS-L CTE reflow warpage analysis.
   contact:
     name: Truong Van Tinh
     url: https://github.com/tvt987/synth-chip-silicon
@@ -34,7 +35,7 @@ paths:
                     example: silicon-eda-python
                   version:
                     type: string
-                    example: 2.0.0
+                    example: 3.0.0
                   supported_nodes:
                     type: array
                     items:
@@ -52,6 +53,14 @@ paths:
                     items:
                       type: string
                   supported_pdn_architectures:
+                    type: array
+                    items:
+                      type: string
+                  supported_litho_nodes:
+                    type: array
+                    items:
+                      type: string
+                  supported_substrates:
                     type: array
                     items:
                       type: string
@@ -150,8 +159,38 @@ paths:
                 type: object
         "422":
           description: Validation error
+  /api/v1/litho/high-na-warpage:
+    post:
+      summary: Evaluate 0.55 NA High-NA EUV mask/EPE economics & CoWoS-L CTE reflow thermal warpage
+      operationId: evaluateHighNaAndWarpage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HighNaWarpageRequest"
+      responses:
+        "200":
+          description: Rayleigh CD, High-NA vs Low-NA mask/cost/EPE crossover, Organic vs Glass Core warpage curve, and tape-out verdict
+          content:
+            application/json:
+              schema:
+                type: object
+        "422":
+          description: Validation error
 components:
   schemas:
+    LithoNodeId:
+      type: string
+      enum:
+        - 3nm_n3e
+        - 2nm_n2
+        - a14_1p4nm
+    SubstrateTypeId:
+      type: string
+      enum:
+        - organic_cowos_l
+        - glass_core_substrate
     PdnArchitectureId:
       type: string
       enum:
@@ -316,3 +355,32 @@ components:
           minimum: 0.5
           maximum: 2.0
           default: 1.0
+    HighNaWarpageRequest:
+      type: object
+      properties:
+        litho_node_id:
+          $ref: "#/components/schemas/LithoNodeId"
+          default: 2nm_n2
+        wafer_volume_k:
+          type: number
+          minimum: 1.0
+          maximum: 250.0
+          default: 25.0
+        dose_mj_cm2:
+          type: number
+          minimum: 30.0
+          maximum: 90.0
+          default: 55.0
+        reticle_multiplier:
+          type: number
+          minimum: 1.0
+          maximum: 5.5
+          default: 4.5
+        substrate_type:
+          $ref: "#/components/schemas/SubstrateTypeId"
+          default: organic_cowos_l
+        reflow_temp_c:
+          type: number
+          minimum: 120.0
+          maximum: 300.0
+          default: 260.0

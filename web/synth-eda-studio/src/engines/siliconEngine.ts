@@ -8,6 +8,13 @@ export type TopologyId = 'monolithic_814' | 'dual_410' | 'quad_205';
 export type CoolingModeId = 'air_heatsink' | 'liquid_coldplate' | 'two_phase_immersion';
 export type UciePackageTierId = 'standard_2d' | 'advanced_cowos_l' | 'hybrid_3d_soic';
 export type PdnArchitectureId = 'fspdn_frontside' | 'bspdn_powervia' | 'bspdn_tsmc_spr';
+export type LithoNodeId = '3nm_n3e' | '2nm_n2' | 'a14_1p4nm';
+export type SubstrateTypeId = 'organic_cowos_l' | 'glass_core_substrate';
+export type TapeoutVerdict =
+  | 'TAPEOUT_READY'
+  | 'SUBSTRATE_WARPAGE_FAIL'
+  | 'STOCHASTIC_EPE_WARNING'
+  | 'CRITICAL_TAPEOUT_BLOCK';
 export type PdnVerdict =
   | 'POWER_SIGNOFF_PASS'
   | 'IR_DROP_TIMING_FAIL'
@@ -38,6 +45,19 @@ export const BOLTZMANN_EV_PER_K = 8.617333262e-5;
 export const BLACKS_CURRENT_EXPONENT_N = 1.8;
 export const BLACKS_PREFACTOR_A_YRS = 2.4e-11;
 export const EM_REFERENCE_TEMP_C = 85.0;
+
+export const EUV_WAVELENGTH_NM = 13.5;
+export const LOW_NA_EUV = 0.33;
+export const HIGH_NA_EUV = 0.55;
+export const RAYLEIGH_K1_PRODUCTION = 0.32;
+export const RAYLEIGH_K1_LIMIT = 0.25;
+export const EUV_MASK_NRE_USD = 285000.0;
+export const SILICON_CTE_PPM_C = 2.6;
+export const REFLOW_STRESS_FREE_TEMP_C = 25.0;
+export const DEFAULT_REFLOW_TEMP_C = 260.0;
+export const JEDEC_WARPAGE_LIMIT_UM = 150.0;
+export const WARPAGE_PLATE_COEFF = 5.6e-6;
+export const ORGANIC_REFERENCE_MODULUS_GPA = 24.0;
 
 export interface ProcessNodeSpec {
   node_id: ProcessNodeId;
@@ -93,6 +113,30 @@ export interface PdnArchitectureSpec {
   activation_energy_ev: number;
   metal_routing_freed_pct: number;
   wafer_backside_cost_adder_pct: number;
+}
+
+export interface LithoNodeSpec {
+  litho_node_id: LithoNodeId;
+  label: string;
+  short_label: string;
+  target_metal_pitch_nm: number;
+  low_na_euv_masks: number;
+  high_na_euv_masks: number;
+  low_na_base_epe_nm: number;
+  high_na_base_epe_nm: number;
+  low_na_base_wafer_cost_usd: number;
+  high_na_tool_adder_usd: number;
+  process_step_cost_per_mask_usd: number;
+}
+
+export interface SubstrateSpec {
+  substrate_id: SubstrateTypeId;
+  label: string;
+  short_label: string;
+  effective_cte_ppm_c: number;
+  youngs_modulus_gpa: number;
+  core_thickness_mm: number;
+  cost_adder_pct: number;
 }
 
 export const PROCESS_NODES: Record<ProcessNodeId, ProcessNodeSpec> = {
@@ -273,6 +317,69 @@ const TOPOLOGY_PDN_SCALING: Record<TopologyId, number> = {
   monolithic_814: 1.06,
   dual_410: 1.02,
   quad_205: 1.0,
+};
+
+export const LITHO_NODES: Record<LithoNodeId, LithoNodeSpec> = {
+  '3nm_n3e': {
+    litho_node_id: '3nm_n3e',
+    label: '3nm GAA (N3E)',
+    short_label: '3nm (N3E)',
+    target_metal_pitch_nm: 23.0,
+    low_na_euv_masks: 25,
+    high_na_euv_masks: 17,
+    low_na_base_epe_nm: 2.65,
+    high_na_base_epe_nm: 1.55,
+    low_na_base_wafer_cost_usd: 20500.0,
+    high_na_tool_adder_usd: 2450.0,
+    process_step_cost_per_mask_usd: 260.0,
+  },
+  '2nm_n2': {
+    litho_node_id: '2nm_n2',
+    label: '2nm GAA (N2 Nanosheet)',
+    short_label: '2nm (N2)',
+    target_metal_pitch_nm: 20.0,
+    low_na_euv_masks: 34,
+    high_na_euv_masks: 22,
+    low_na_base_epe_nm: 3.15,
+    high_na_base_epe_nm: 1.62,
+    low_na_base_wafer_cost_usd: 26000.0,
+    high_na_tool_adder_usd: 2350.0,
+    process_step_cost_per_mask_usd: 285.0,
+  },
+  a14_1p4nm: {
+    litho_node_id: 'a14_1p4nm',
+    label: 'A14 (1.4nm Nanosheet)',
+    short_label: 'A14 (1.4nm)',
+    target_metal_pitch_nm: 16.5,
+    low_na_euv_masks: 46,
+    high_na_euv_masks: 27,
+    low_na_base_epe_nm: 3.95,
+    high_na_base_epe_nm: 1.78,
+    low_na_base_wafer_cost_usd: 32500.0,
+    high_na_tool_adder_usd: 2250.0,
+    process_step_cost_per_mask_usd: 315.0,
+  },
+};
+
+export const SUBSTRATE_SPECS: Record<SubstrateTypeId, SubstrateSpec> = {
+  organic_cowos_l: {
+    substrate_id: 'organic_cowos_l',
+    label: 'CoWoS-L Organic ABF Substrate (CTE 15.5 ppm/C)',
+    short_label: 'ORGANIC COWOS-L',
+    effective_cte_ppm_c: 15.5,
+    youngs_modulus_gpa: 24.0,
+    core_thickness_mm: 1.6,
+    cost_adder_pct: 0.0,
+  },
+  glass_core_substrate: {
+    substrate_id: 'glass_core_substrate',
+    label: 'Glass Core TGV Substrate (CTE 5.8 ppm/C eff)',
+    short_label: 'GLASS CORE TGV',
+    effective_cte_ppm_c: 5.8,
+    youngs_modulus_gpa: 72.0,
+    core_thickness_mm: 1.4,
+    cost_adder_pct: 14.5,
+  },
 };
 
 export interface TopologyEconomics {
@@ -1829,5 +1936,364 @@ export function analyzeBspdnPowerSignoff(
       signoff_verdict: selected.pdn_verdict,
       sdc_constraints: sdcConstraints,
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// v3.0: High-NA EUV (0.55 NA, 13.5nm) Mask Economics & CoWoS-L CTE Warpage
+// ---------------------------------------------------------------------------
+
+export interface LithoNodeEvaluation {
+  litho_node_id: LithoNodeId;
+  label: string;
+  short_label: string;
+  target_metal_pitch_nm: number;
+  target_half_pitch_cd_nm: number;
+  low_na_rayleigh_cd_prod_nm: number;
+  high_na_rayleigh_cd_prod_nm: number;
+  low_na_rayleigh_cd_floor_nm: number;
+  high_na_rayleigh_cd_floor_nm: number;
+  rayleigh_resolution_gain_pct: number;
+  low_na_k1_eff: number;
+  high_na_k1_eff: number;
+  low_na_requires_multipatterning: boolean;
+  high_na_single_expose_capable: boolean;
+  low_na_euv_masks: number;
+  high_na_euv_masks: number;
+  masks_saved: number;
+  mask_reduction_pct: number;
+  mask_nre_savings_musd: number;
+  low_na_epe_nm: number;
+  high_na_epe_nm: number;
+  epe_reduction_pct: number;
+  low_na_wafer_cost_usd: number;
+  high_na_wafer_cost_usd: number;
+  high_na_cost_delta_usd: number;
+  high_na_wafer_savings_pct: number;
+  high_na_economically_favored: boolean;
+  crossover_wafer_volume_k: number;
+}
+
+export interface VolumeCrossoverPoint {
+  wafer_volume_k: number;
+  low_na_wafer_cost_usd: number;
+  high_na_wafer_cost_usd: number;
+  high_na_savings_pct: number;
+}
+
+export interface WarpageReticlePoint {
+  reticle_multiplier: number;
+  pkg_width_mm: number;
+  pkg_height_mm: number;
+  organic_warpage_um: number;
+  glass_core_warpage_um: number;
+  jedec_limit_um: number;
+}
+
+export interface HighNaWarpageResult {
+  operating_point: {
+    litho_node_id: LithoNodeId;
+    litho_node_label: string;
+    wafer_volume_k: number;
+    dose_mj_cm2: number;
+    reticle_multiplier: number;
+    package_width_mm: number;
+    package_height_mm: number;
+    package_diagonal_mm: number;
+    substrate_type: SubstrateTypeId;
+    substrate_label: string;
+    reflow_temp_c: number;
+  };
+  constants: {
+    euv_wavelength_nm: number;
+    low_na: number;
+    high_na: number;
+    rayleigh_k1_prod: number;
+    jedec_warpage_limit_um: number;
+    silicon_cte_ppm_c: number;
+  };
+  selected_litho: LithoNodeEvaluation;
+  litho_node_comparisons: Record<LithoNodeId, LithoNodeEvaluation>;
+  volume_crossover_curve: VolumeCrossoverPoint[];
+  warpage_summary: {
+    selected_substrate: SubstrateTypeId;
+    selected_warpage_um: number;
+    organic_warpage_um: number;
+    glass_core_warpage_um: number;
+    glass_core_warpage_reduction_pct: number;
+    jedec_limit_um: number;
+    warpage_margin_um: number;
+    cold_joint_nwo_risk: boolean;
+    organic_exceeds_jedec: boolean;
+    glass_core_clears_jedec: boolean;
+  };
+  warpage_reticle_curve: WarpageReticlePoint[];
+  checks: {
+    high_na_single_expose_ready: boolean;
+    high_na_epe_under_2nm: boolean;
+    warpage_under_150um_jedec: boolean;
+    high_na_cost_competitive: boolean;
+  };
+  tapeout_verdict: TapeoutVerdict;
+}
+
+export function rayleighCdNm(
+  numericalAperture: number,
+  k1Factor = RAYLEIGH_K1_PRODUCTION,
+  wavelengthNm = EUV_WAVELENGTH_NM
+): number {
+  if (numericalAperture <= 0.0) {
+    throw new Error('numericalAperture must be strictly positive');
+  }
+  if (k1Factor < RAYLEIGH_K1_LIMIT || k1Factor > 1.0) {
+    throw new Error('k1Factor must be within [0.25, 1.0]');
+  }
+  if (wavelengthNm <= 0.0) {
+    throw new Error('wavelengthNm must be strictly positive');
+  }
+  return (k1Factor * wavelengthNm) / numericalAperture;
+}
+
+export function packageDimensionsFromReticle(
+  reticleMultiplier: number
+): [number, number, number] {
+  if (reticleMultiplier < 1.0 || reticleMultiplier > 5.5) {
+    throw new Error('reticleMultiplier must be within [1.0, 5.5]');
+  }
+  const frac = (reticleMultiplier - 1.0) / 4.5;
+  const widthMm = 26.0 + frac * 74.0;
+  const heightMm = 33.0 + frac * 87.0;
+  const diagMm = Math.hypot(widthMm, heightMm);
+  return [widthMm, heightMm, diagMm];
+}
+
+export function computePackageWarpageUm(
+  reticleMultiplier: number,
+  substrateType: SubstrateTypeId = 'organic_cowos_l',
+  reflowTempC = DEFAULT_REFLOW_TEMP_C
+): number {
+  if (reflowTempC < 120.0 || reflowTempC > 300.0) {
+    throw new Error('reflowTempC must be within [120.0, 300.0] C');
+  }
+  const spec = SUBSTRATE_SPECS[substrateType];
+  const [, , diagMm] = packageDimensionsFromReticle(reticleMultiplier);
+  const deltaCte = Math.abs(spec.effective_cte_ppm_c - SILICON_CTE_PPM_C);
+  const deltaT = Math.max(0.0, reflowTempC - REFLOW_STRESS_FREE_TEMP_C);
+  const stiffnessFactor = Math.pow(spec.youngs_modulus_gpa / ORGANIC_REFERENCE_MODULUS_GPA, 0.42);
+  return (
+    (WARPAGE_PLATE_COEFF * deltaCte * deltaT * diagMm * diagMm) /
+    (spec.core_thickness_mm * stiffnessFactor)
+  );
+}
+
+function evaluateLithoNode(
+  spec: LithoNodeSpec,
+  waferVolumeK: number,
+  doseMjCm2: number
+): LithoNodeEvaluation {
+  const totalWafers = waferVolumeK * 1000.0;
+  const halfPitchNm = spec.target_metal_pitch_nm / 2.0;
+
+  const lowNaCdProd = rayleighCdNm(LOW_NA_EUV, RAYLEIGH_K1_PRODUCTION, EUV_WAVELENGTH_NM);
+  const highNaCdProd = rayleighCdNm(HIGH_NA_EUV, RAYLEIGH_K1_PRODUCTION, EUV_WAVELENGTH_NM);
+  const lowNaCdFloor = rayleighCdNm(LOW_NA_EUV, RAYLEIGH_K1_LIMIT, EUV_WAVELENGTH_NM);
+  const highNaCdFloor = rayleighCdNm(HIGH_NA_EUV, RAYLEIGH_K1_LIMIT, EUV_WAVELENGTH_NM);
+
+  const lowNaK1Eff = (halfPitchNm * LOW_NA_EUV) / EUV_WAVELENGTH_NM;
+  const highNaK1Eff = (halfPitchNm * HIGH_NA_EUV) / EUV_WAVELENGTH_NM;
+  const lowNaRequiresMp = halfPitchNm < lowNaCdProd;
+  const highNaSingleExpose = halfPitchNm >= highNaCdProd;
+
+  const masksSaved = spec.low_na_euv_masks - spec.high_na_euv_masks;
+  const maskReductionPct = (masksSaved / spec.low_na_euv_masks) * 100.0;
+  const maskNreSavingsMusd = (masksSaved * EUV_MASK_NRE_USD) / 1e6;
+
+  const doseNoiseScale = 0.58 + 0.42 * Math.sqrt(55.0 / doseMjCm2);
+  const lowNaEpeNm = spec.low_na_base_epe_nm * doseNoiseScale;
+  const highNaEpeNm = spec.high_na_base_epe_nm * doseNoiseScale;
+  const epeReductionPct = ((lowNaEpeNm - highNaEpeNm) / lowNaEpeNm) * 100.0;
+
+  const lowNaNrePerWafer = (spec.low_na_euv_masks * EUV_MASK_NRE_USD) / totalWafers;
+  const highNaNrePerWafer = (spec.high_na_euv_masks * EUV_MASK_NRE_USD) / totalWafers;
+  const lowNaDoseAdder = (doseMjCm2 - 55.0) * 14.0;
+  const highNaDoseAdder = (doseMjCm2 - 55.0) * 18.0;
+
+  const lowNaWaferCost = spec.low_na_base_wafer_cost_usd + lowNaNrePerWafer + lowNaDoseAdder;
+  const highNaProcessSavings = masksSaved * spec.process_step_cost_per_mask_usd;
+  const highNaWaferCost =
+    spec.low_na_base_wafer_cost_usd -
+    highNaProcessSavings +
+    spec.high_na_tool_adder_usd +
+    highNaNrePerWafer +
+    highNaDoseAdder;
+  const highNaCostDelta = highNaWaferCost - lowNaWaferCost;
+  const highNaSavingsPct = ((lowNaWaferCost - highNaWaferCost) / lowNaWaferCost) * 100.0;
+
+  const opexDeltaPerWafer =
+    spec.high_na_tool_adder_usd - highNaProcessSavings + (highNaDoseAdder - lowNaDoseAdder);
+  const crossoverVolumeK =
+    opexDeltaPerWafer <= 0.0
+      ? 0.0
+      : (masksSaved * EUV_MASK_NRE_USD) / opexDeltaPerWafer / 1000.0;
+
+  return {
+    litho_node_id: spec.litho_node_id,
+    label: spec.label,
+    short_label: spec.short_label,
+    target_metal_pitch_nm: spec.target_metal_pitch_nm,
+    target_half_pitch_cd_nm: roundTo(halfPitchNm, 2),
+    low_na_rayleigh_cd_prod_nm: roundTo(lowNaCdProd, 2),
+    high_na_rayleigh_cd_prod_nm: roundTo(highNaCdProd, 2),
+    low_na_rayleigh_cd_floor_nm: roundTo(lowNaCdFloor, 2),
+    high_na_rayleigh_cd_floor_nm: roundTo(highNaCdFloor, 2),
+    rayleigh_resolution_gain_pct: roundTo((1.0 - LOW_NA_EUV / HIGH_NA_EUV) * 100.0, 2),
+    low_na_k1_eff: roundTo(lowNaK1Eff, 3),
+    high_na_k1_eff: roundTo(highNaK1Eff, 3),
+    low_na_requires_multipatterning: lowNaRequiresMp,
+    high_na_single_expose_capable: highNaSingleExpose,
+    low_na_euv_masks: spec.low_na_euv_masks,
+    high_na_euv_masks: spec.high_na_euv_masks,
+    masks_saved: masksSaved,
+    mask_reduction_pct: roundTo(maskReductionPct, 2),
+    mask_nre_savings_musd: roundTo(maskNreSavingsMusd, 2),
+    low_na_epe_nm: roundTo(lowNaEpeNm, 3),
+    high_na_epe_nm: roundTo(highNaEpeNm, 3),
+    epe_reduction_pct: roundTo(epeReductionPct, 2),
+    low_na_wafer_cost_usd: roundTo(lowNaWaferCost, 2),
+    high_na_wafer_cost_usd: roundTo(highNaWaferCost, 2),
+    high_na_cost_delta_usd: roundTo(highNaCostDelta, 2),
+    high_na_wafer_savings_pct: roundTo(highNaSavingsPct, 2),
+    high_na_economically_favored: highNaWaferCost <= lowNaWaferCost,
+    crossover_wafer_volume_k: roundTo(crossoverVolumeK, 2),
+  };
+}
+
+export function evaluateHighNaAndWarpage(
+  lithoNodeId: LithoNodeId = '2nm_n2',
+  waferVolumeK = 25.0,
+  doseMjCm2 = 55.0,
+  reticleMultiplier = 4.5,
+  substrateType: SubstrateTypeId = 'organic_cowos_l',
+  reflowTempC = DEFAULT_REFLOW_TEMP_C
+): HighNaWarpageResult {
+  if (waferVolumeK < 1.0 || waferVolumeK > 250.0) {
+    throw new Error('waferVolumeK must be within [1.0, 250.0] thousand wafers');
+  }
+  if (doseMjCm2 < 30.0 || doseMjCm2 > 90.0) {
+    throw new Error('doseMjCm2 must be within [30.0, 90.0] mJ/cm2');
+  }
+  if (reticleMultiplier < 1.0 || reticleMultiplier > 5.5) {
+    throw new Error('reticleMultiplier must be within [1.0, 5.5]');
+  }
+  if (reflowTempC < 120.0 || reflowTempC > 300.0) {
+    throw new Error('reflowTempC must be within [120.0, 300.0] C');
+  }
+
+  const lithoComparisons: Record<LithoNodeId, LithoNodeEvaluation> = {
+    '3nm_n3e': evaluateLithoNode(LITHO_NODES['3nm_n3e'], waferVolumeK, doseMjCm2),
+    '2nm_n2': evaluateLithoNode(LITHO_NODES['2nm_n2'], waferVolumeK, doseMjCm2),
+    a14_1p4nm: evaluateLithoNode(LITHO_NODES.a14_1p4nm, waferVolumeK, doseMjCm2),
+  };
+
+  const selectedLitho = lithoComparisons[lithoNodeId];
+  const activeSpec = LITHO_NODES[lithoNodeId];
+
+  const volumeCurve: VolumeCrossoverPoint[] = [5, 10, 15, 25, 40, 60, 80, 100].map((volK) => {
+    const pt = evaluateLithoNode(activeSpec, volK, doseMjCm2);
+    return {
+      wafer_volume_k: volK,
+      low_na_wafer_cost_usd: pt.low_na_wafer_cost_usd,
+      high_na_wafer_cost_usd: pt.high_na_wafer_cost_usd,
+      high_na_savings_pct: pt.high_na_wafer_savings_pct,
+    };
+  });
+
+  const [pkgW, pkgH, pkgDiag] = packageDimensionsFromReticle(reticleMultiplier);
+  const organicWarpage = computePackageWarpageUm(reticleMultiplier, 'organic_cowos_l', reflowTempC);
+  const glassWarpage = computePackageWarpageUm(
+    reticleMultiplier,
+    'glass_core_substrate',
+    reflowTempC
+  );
+  const selectedWarpage = substrateType === 'organic_cowos_l' ? organicWarpage : glassWarpage;
+  const warpageReductionPct =
+    ((organicWarpage - glassWarpage) / Math.max(organicWarpage, 1e-6)) * 100.0;
+
+  const coldJointRisk = selectedWarpage > JEDEC_WARPAGE_LIMIT_UM;
+  const warpageMarginUm = JEDEC_WARPAGE_LIMIT_UM - selectedWarpage;
+  const epeWarning = selectedLitho.high_na_epe_nm > 2.0;
+
+  const warpageCurve: WarpageReticlePoint[] = [];
+  for (let step = 0; step < 10; step++) {
+    const mult = roundTo(1.0 + step * 0.5, 2);
+    const [wMm, hMm] = packageDimensionsFromReticle(mult);
+    const orgUm = computePackageWarpageUm(mult, 'organic_cowos_l', reflowTempC);
+    const glsUm = computePackageWarpageUm(mult, 'glass_core_substrate', reflowTempC);
+    warpageCurve.push({
+      reticle_multiplier: mult,
+      pkg_width_mm: roundTo(wMm, 1),
+      pkg_height_mm: roundTo(hMm, 1),
+      organic_warpage_um: roundTo(orgUm, 2),
+      glass_core_warpage_um: roundTo(glsUm, 2),
+      jedec_limit_um: JEDEC_WARPAGE_LIMIT_UM,
+    });
+  }
+
+  let tapeoutVerdict: TapeoutVerdict;
+  if (coldJointRisk && epeWarning) {
+    tapeoutVerdict = 'CRITICAL_TAPEOUT_BLOCK';
+  } else if (coldJointRisk) {
+    tapeoutVerdict = 'SUBSTRATE_WARPAGE_FAIL';
+  } else if (epeWarning) {
+    tapeoutVerdict = 'STOCHASTIC_EPE_WARNING';
+  } else {
+    tapeoutVerdict = 'TAPEOUT_READY';
+  }
+
+  return {
+    operating_point: {
+      litho_node_id: lithoNodeId,
+      litho_node_label: activeSpec.label,
+      wafer_volume_k: roundTo(waferVolumeK, 1),
+      dose_mj_cm2: roundTo(doseMjCm2, 1),
+      reticle_multiplier: roundTo(reticleMultiplier, 2),
+      package_width_mm: roundTo(pkgW, 1),
+      package_height_mm: roundTo(pkgH, 1),
+      package_diagonal_mm: roundTo(pkgDiag, 2),
+      substrate_type: substrateType,
+      substrate_label: SUBSTRATE_SPECS[substrateType].label,
+      reflow_temp_c: roundTo(reflowTempC, 1),
+    },
+    constants: {
+      euv_wavelength_nm: EUV_WAVELENGTH_NM,
+      low_na: LOW_NA_EUV,
+      high_na: HIGH_NA_EUV,
+      rayleigh_k1_prod: RAYLEIGH_K1_PRODUCTION,
+      jedec_warpage_limit_um: JEDEC_WARPAGE_LIMIT_UM,
+      silicon_cte_ppm_c: SILICON_CTE_PPM_C,
+    },
+    selected_litho: selectedLitho,
+    litho_node_comparisons: lithoComparisons,
+    volume_crossover_curve: volumeCurve,
+    warpage_summary: {
+      selected_substrate: substrateType,
+      selected_warpage_um: roundTo(selectedWarpage, 2),
+      organic_warpage_um: roundTo(organicWarpage, 2),
+      glass_core_warpage_um: roundTo(glassWarpage, 2),
+      glass_core_warpage_reduction_pct: roundTo(warpageReductionPct, 2),
+      jedec_limit_um: JEDEC_WARPAGE_LIMIT_UM,
+      warpage_margin_um: roundTo(warpageMarginUm, 2),
+      cold_joint_nwo_risk: coldJointRisk,
+      organic_exceeds_jedec: organicWarpage > JEDEC_WARPAGE_LIMIT_UM,
+      glass_core_clears_jedec: glassWarpage <= JEDEC_WARPAGE_LIMIT_UM,
+    },
+    warpage_reticle_curve: warpageCurve,
+    checks: {
+      high_na_single_expose_ready: selectedLitho.high_na_single_expose_capable,
+      high_na_epe_under_2nm: !epeWarning,
+      warpage_under_150um_jedec: !coldJointRisk,
+      high_na_cost_competitive: selectedLitho.high_na_economically_favored,
+    },
+    tapeout_verdict: tapeoutVerdict,
   };
 }

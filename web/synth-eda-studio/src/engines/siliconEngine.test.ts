@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import indexHtmlRaw from '../../index.html?raw';
+import appTsxRaw from '../App.tsx?raw';
 import {
   BLACKS_CURRENT_EXPONENT_N,
   BLACKS_PREFACTOR_A_YRS,
   BOLTZMANN_EV_PER_K,
   EFFECTIVE_WAFER_RADIUS_MM,
   EM_MTTF_TARGET_YEARS,
+  EUV_WAVELENGTH_NM,
   HBM4_REFRESH_LIMIT_C,
+  HIGH_NA_EUV,
   IR_DROP_TIMING_LIMIT_PCT,
+  JEDEC_WARPAGE_LIMIT_UM,
+  LOW_NA_EUV,
+  RAYLEIGH_K1_PRODUCTION,
   TJ_THROTTLE_LIMIT_C,
   TOPOLOGIES,
   VDD_NOMINAL_V,
@@ -17,10 +24,14 @@ import {
   buildSiliconSignoff,
   calculateUcieInterconnect,
   computeExactWaferDies,
+  computePackageWarpageUm,
+  evaluateHighNaAndWarpage,
   generateDefFloorplan,
   murphyYield,
   negativeBinomialYield,
+  packageDimensionsFromReticle,
   poissonYield,
+  rayleighCdNm,
   solveThermalGrid,
   temperatureToHex,
   temperatureToRgb,
@@ -512,6 +523,175 @@ describe('v2.0 BSPDN vs FSPDN IR-Drop, Black Equation EM Sign-Off & Bilingual Pa
       const key = k as keyof typeof TRANSLATIONS.en;
       expect(TRANSLATIONS.en[key].trim().length).toBeGreaterThan(0);
       expect(TRANSLATIONS.vi[key].trim().length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('v3.0 High-NA EUV (0.55 NA), CoWoS-L Warpage, Strict CSP & Code-Splitting Guards', () => {
+  it('computes Rayleigh CD = k1 * lambda / NA with exact 40% gain from 0.33 NA to 0.55 NA', () => {
+    const cdLow = rayleighCdNm(LOW_NA_EUV, RAYLEIGH_K1_PRODUCTION, EUV_WAVELENGTH_NM);
+    const cdHigh = rayleighCdNm(HIGH_NA_EUV, RAYLEIGH_K1_PRODUCTION, EUV_WAVELENGTH_NM);
+    expect(cdLow).toBeCloseTo((RAYLEIGH_K1_PRODUCTION * 13.5) / 0.33, 8);
+    expect(cdHigh).toBeCloseTo((RAYLEIGH_K1_PRODUCTION * 13.5) / 0.55, 8);
+    expect(cdHigh / cdLow).toBeCloseTo(0.33 / 0.55, 8);
+  });
+
+  it('matches Python backend exact High-NA mask economics & warpage numbers (1:1 parity)', () => {
+    const n2 = evaluateHighNaAndWarpage('2nm_n2', 25.0, 55.0, 4.5, 'organic_cowos_l', 260.0);
+    expect(n2.selected_litho.mask_reduction_pct).toBeCloseTo(35.29, 2);
+    expect(n2.selected_litho.high_na_wafer_cost_usd).toBeCloseTo(25180.8, 2);
+    expect(n2.selected_litho.low_na_wafer_cost_usd).toBeCloseTo(26387.6, 2);
+    expect(n2.warpage_summary.organic_warpage_um).toBeCloseTo(181.6, 2);
+    expect(n2.warpage_summary.glass_core_warpage_um).toBeCloseTo(32.45, 2);
+
+    const a14 = evaluateHighNaAndWarpage('a14_1p4nm', 25.0, 55.0, 5.5, 'glass_core_substrate', 260.0);
+    expect(a14.selected_litho.mask_reduction_pct).toBeCloseTo(41.3, 2);
+    expect(a14.selected_litho.high_na_epe_nm).toBeCloseTo(1.78, 2);
+    expect(a14.warpage_summary.organic_warpage_um).toBeCloseTo(258.89, 2);
+    expect(a14.warpage_summary.glass_core_warpage_um).toBeCloseTo(46.27, 2);
+    expect(a14.warpage_summary.glass_core_warpage_reduction_pct).toBeCloseTo(82.13, 2);
+  });
+
+  it('proves 0.55 NA enables single-expose while cutting EUV masks 30% to 42% across 3nm/2nm/A14', () => {
+    const res = evaluateHighNaAndWarpage('a14_1p4nm');
+    for (const nid of ['3nm_n3e', '2nm_n2', 'a14_1p4nm'] as const) {
+      const n = res.litho_node_comparisons[nid];
+      expect(n.low_na_requires_multipatterning).toBe(true);
+      expect(n.high_na_single_expose_capable).toBe(true);
+      expect(n.mask_reduction_pct).toBeGreaterThanOrEqual(30.0);
+      expect(n.mask_reduction_pct).toBeLessThanOrEqual(42.0);
+    }
+  });
+
+  it('reduces stochastic EPE by > 40% via High-NA single-expose and scales inversely with dose', () => {
+    const lowDose = evaluateHighNaAndWarpage('2nm_n2', 25.0, 35.0);
+    const highDose = evaluateHighNaAndWarpage('2nm_n2', 25.0, 85.0);
+    expect(highDose.selected_litho.epe_reduction_pct).toBeGreaterThan(40.0);
+    expect(highDose.selected_litho.high_na_epe_nm).toBeLessThan(lowDose.selected_litho.high_na_epe_nm);
+    expect(highDose.selected_litho.high_na_wafer_cost_usd).toBeGreaterThan(
+      lowDose.selected_litho.high_na_wafer_cost_usd
+    );
+  });
+
+  it('captures authentic wafer cost crossover (3nm low-vol crossover vs 2nm/A14 all-volume win)', () => {
+    const n3Low = evaluateHighNaAndWarpage('3nm_n3e', 4.0);
+    const n3High = evaluateHighNaAndWarpage('3nm_n3e', 50.0);
+    expect(n3Low.selected_litho.high_na_economically_favored).toBe(true);
+    expect(n3High.selected_litho.high_na_economically_favored).toBe(false);
+    expect(n3High.litho_node_comparisons['2nm_n2'].high_na_economically_favored).toBe(true);
+    expect(n3High.litho_node_comparisons.a14_1p4nm.high_na_economically_favored).toBe(true);
+  });
+
+  it('maps CoWoS-L reticle multiplier 1.0x -> 5.5x cleanly onto 26x33mm -> 100x120mm', () => {
+    const [w1, h1] = packageDimensionsFromReticle(1.0);
+    const [w55, h55] = packageDimensionsFromReticle(5.5);
+    expect(w1).toBeCloseTo(26.0, 6);
+    expect(h1).toBeCloseTo(33.0, 6);
+    expect(w55).toBeCloseTo(100.0, 6);
+    expect(h55).toBeCloseTo(120.0, 6);
+  });
+
+  it('grows organic CoWoS-L warpage quadratically past 150 um JEDEC Cold-Joint limit', () => {
+    const mults = [1.0, 2.0, 3.0, 4.0, 4.5, 5.5];
+    const warps = mults.map((m) => computePackageWarpageUm(m, 'organic_cowos_l', 260.0));
+    for (let i = 0; i < warps.length - 1; i++) {
+      expect(warps[i]).toBeLessThan(warps[i + 1]);
+    }
+    expect(warps[0]).toBeLessThan(JEDEC_WARPAGE_LIMIT_UM);
+    expect(warps[4]).toBeGreaterThan(JEDEC_WARPAGE_LIMIT_UM);
+    expect(warps[5]).toBeGreaterThan(240.0);
+  });
+
+  it('slashes 5.5x reticle reflow warpage below 150 um JEDEC floor with Glass Core TGV substrate', () => {
+    const org = evaluateHighNaAndWarpage('a14_1p4nm', 25, 55, 5.5, 'organic_cowos_l', 260);
+    const gls = evaluateHighNaAndWarpage('a14_1p4nm', 25, 55, 5.5, 'glass_core_substrate', 260);
+    expect(org.warpage_summary.cold_joint_nwo_risk).toBe(true);
+    expect(org.tapeout_verdict).toBe('SUBSTRATE_WARPAGE_FAIL');
+    expect(gls.warpage_summary.cold_joint_nwo_risk).toBe(false);
+    expect(gls.warpage_summary.selected_warpage_um).toBeLessThan(60.0);
+    expect(gls.tapeout_verdict).toBe('TAPEOUT_READY');
+  });
+
+  it('scales CTE thermal warpage linearly with C4 solder reflow temperature delta', () => {
+    const lowT = computePackageWarpageUm(5.0, 'organic_cowos_l', 180.0);
+    const highT = computePackageWarpageUm(5.0, 'organic_cowos_l', 260.0);
+    expect(lowT / highT).toBeCloseTo((180 - 25) / (260 - 25), 6);
+  });
+
+  it('produces complete 8-point volume crossover and 10-point reticle warpage sweep curves', () => {
+    const res = evaluateHighNaAndWarpage('2nm_n2', 25, 55, 4.5, 'organic_cowos_l', 260);
+    expect(res.volume_crossover_curve).toHaveLength(8);
+    expect(res.warpage_reticle_curve).toHaveLength(10);
+    expect(res.warpage_reticle_curve[0].reticle_multiplier).toBe(1.0);
+    expect(res.warpage_reticle_curve[9].reticle_multiplier).toBe(5.5);
+  });
+
+  it('transitions across STOCHASTIC_EPE_WARNING and CRITICAL_TAPEOUT_BLOCK verdicts', () => {
+    const warn = evaluateHighNaAndWarpage('a14_1p4nm', 25, 30, 3.0, 'glass_core_substrate', 260);
+    expect(warn.checks.high_na_epe_under_2nm).toBe(false);
+    expect(warn.tapeout_verdict).toBe('STOCHASTIC_EPE_WARNING');
+
+    const crit = evaluateHighNaAndWarpage('a14_1p4nm', 25, 30, 5.5, 'organic_cowos_l', 260);
+    expect(crit.tapeout_verdict).toBe('CRITICAL_TAPEOUT_BLOCK');
+  });
+
+  it('rejects out-of-bounds Rayleigh NA, reticle multiplier, reflow temp, and dose inputs', () => {
+    expect(() => rayleighCdNm(0)).toThrow();
+    expect(() => rayleighCdNm(0.55, 0.1)).toThrow();
+    expect(() => packageDimensionsFromReticle(0.5)).toThrow();
+    expect(() => computePackageWarpageUm(6.0, 'organic_cowos_l')).toThrow();
+    expect(() => evaluateHighNaAndWarpage('2nm_n2', 25, 120)).toThrow();
+  });
+
+  it('enforces Strict OWASP Content-Security-Policy in index.html without unsafe-eval', () => {
+    expect(indexHtmlRaw).toContain('http-equiv="Content-Security-Policy"');
+    expect(indexHtmlRaw).toContain("default-src 'self'");
+    expect(indexHtmlRaw).toContain("script-src 'self'");
+    expect(indexHtmlRaw).toContain("object-src 'none'");
+    expect(indexHtmlRaw).not.toContain('unsafe-eval');
+    expect(indexHtmlRaw).not.toContain('frame-ancestors');
+  });
+
+  it('code-splits all heavy workbenches via React.lazy and Suspense in App.tsx', () => {
+    expect(appTsxRaw).toContain('Suspense');
+    expect(appTsxRaw).toContain('lazy(');
+    expect(appTsxRaw).toContain('./components/CowosPackage3D');
+    expect(appTsxRaw).toContain('./components/WaferYieldPanel');
+    expect(appTsxRaw).toContain('./components/UcieDefExportPanel');
+    expect(appTsxRaw).toContain('./components/BspdnPowerEmPanel');
+    expect(appTsxRaw).toContain('./components/HighNaWarpagePanel');
+  });
+
+  it('enforces zero SAST patterns across all frontend TypeScript source files', () => {
+    const rawModules = import.meta.glob(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts'], {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    }) as Record<string, string>;
+    const forbidden = [
+      /dangerouslySetInnerHTML/,
+      /\.innerHTML\b/,
+      /\beval\s*\(/,
+      /new\s+Function\s*\(/,
+    ];
+    const entries = Object.entries(rawModules);
+    expect(entries.length).toBeGreaterThanOrEqual(8);
+    for (const [file, content] of entries) {
+      for (const rx of forbidden) {
+        expect(rx.test(content), `Forbidden SAST pattern ${rx} matched in ${file}`).toBe(false);
+      }
+    }
+  });
+
+  it('enforces zero Unicode emojis across all frontend TypeScript UI sources', () => {
+    const rawModules = import.meta.glob(['../**/*.ts', '../**/*.tsx', '!../**/*.test.ts'], {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    }) as Record<string, string>;
+    const emojiRx = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+    for (const [file, content] of Object.entries(rawModules)) {
+      expect(emojiRx.test(content), `Emoji found in ${file}`).toBe(false);
     }
   });
 });
