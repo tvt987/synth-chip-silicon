@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { ThermalHeatmap2D } from './components/ThermalHeatmap2D';
 import {
   COOLING_MODES,
@@ -21,6 +21,7 @@ import {
   solveThermalGrid,
 } from './engines/siliconEngine';
 import { TRANSLATIONS, type Locale } from './i18n/translations';
+import { resolveStudioShortcut } from './utils/studioMotion';
 
 const CowosPackage3D = lazy(() =>
   import('./components/CowosPackage3D').then((m) => ({ default: m.CowosPackage3D }))
@@ -40,6 +41,7 @@ const HighNaWarpagePanel = lazy(() =>
 
 type WorkbenchTab = 'thermal' | 'wafer' | 'ucie' | 'power' | 'highna';
 
+const WORKBENCH_TABS: WorkbenchTab[] = ['thermal', 'wafer', 'ucie', 'power', 'highna'];
 const WAFER_SEEDS = [42031337, 88104219, 13379001];
 
 interface LithoSkeletonProps {
@@ -68,6 +70,34 @@ const LithographySkeleton: React.FC<LithoSkeletonProps> = ({ title, subtitle, co
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>('en');
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('thermal');
+  const [simPaused, setSimPaused] = useState<boolean>(false);
+  const [cameraResetSeq, setCameraResetSeq] = useState<number>(0);
+  const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+
+  // Wave 9 VIP Pro Studio Keyboard Shortcuts (1-5 tabs, Space play/pause, R reset camera, L EN/VI, ? legend)
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const action = resolveStudioShortcut(ev, WORKBENCH_TABS.length);
+      if (!action) return;
+      if (action.type === 'tab') {
+        setActiveTab(WORKBENCH_TABS[action.index]);
+      } else if (action.type === 'togglePlay') {
+        ev.preventDefault();
+        setSimPaused((prev) => !prev);
+      } else if (action.type === 'resetCamera') {
+        setCameraResetSeq((n) => n + 1);
+      } else if (action.type === 'toggleLocale') {
+        setLocale((prev) => (prev === 'en' ? 'vi' : 'en'));
+      } else if (action.type === 'toggleHelp') {
+        ev.preventDefault();
+        setShowShortcuts((prev) => !prev);
+      } else if (action.type === 'closeHelp') {
+        setShowShortcuts(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Shared Silicon & Packaging State
   const [topologyId, setTopologyId] = useState<TopologyId>('quad_205');
@@ -256,23 +286,37 @@ export const App: React.FC = () => {
             <h1 className="brand-title">{t.brandTitle}</h1>
           </div>
 
-          <div className="lang-toggle-group" role="group" aria-label={t.langToggleLabel}>
+          <div className="header-utility-row">
             <button
               type="button"
-              className={`lang-btn ${locale === 'en' ? 'active' : ''}`}
-              aria-pressed={locale === 'en'}
-              onClick={() => setLocale('en')}
+              className={`shortcut-trigger-btn mono ${showShortcuts ? 'active' : ''}`}
+              aria-expanded={showShortcuts}
+              aria-label={t.shortcutsTitle}
+              onClick={() => setShowShortcuts((v) => !v)}
+              title="?"
             >
-              EN
+              <span className="shortcut-kbd">?</span>
+              <span>{t.shortcutsBtn}</span>
             </button>
-            <button
-              type="button"
-              className={`lang-btn ${locale === 'vi' ? 'active' : ''}`}
-              aria-pressed={locale === 'vi'}
-              onClick={() => setLocale('vi')}
-            >
-              VI
-            </button>
+
+            <div className="lang-toggle-group" role="group" aria-label={t.langToggleLabel}>
+              <button
+                type="button"
+                className={`lang-btn ${locale === 'en' ? 'active' : ''}`}
+                aria-pressed={locale === 'en'}
+                onClick={() => setLocale('en')}
+              >
+                EN
+              </button>
+              <button
+                type="button"
+                className={`lang-btn ${locale === 'vi' ? 'active' : ''}`}
+                aria-pressed={locale === 'vi'}
+                onClick={() => setLocale('vi')}
+              >
+                VI
+              </button>
+            </div>
           </div>
         </div>
 
@@ -390,6 +434,10 @@ export const App: React.FC = () => {
                 thermal={thermalResult}
                 topologyId={topologyId}
                 onSelectTopology={setTopologyId}
+                paused={simPaused}
+                onTogglePause={() => setSimPaused((v) => !v)}
+                resetSignal={cameraResetSeq}
+                onResetCamera={() => setCameraResetSeq((n) => n + 1)}
                 t={t}
               />
             </Suspense>
@@ -762,6 +810,49 @@ export const App: React.FC = () => {
         <span>{t.footerLeft}</span>
         <span>{t.footerRight}</span>
       </footer>
+
+      {showShortcuts && (
+        <aside
+          className="shortcut-legend-popover"
+          role="dialog"
+          aria-label={t.shortcutsTitle}
+          data-testid="shortcut-legend"
+        >
+          <div className="shortcut-legend-head">
+            <span className="mono">{t.shortcutsTitle}</span>
+            <button
+              type="button"
+              className="shortcut-close-btn mono"
+              onClick={() => setShowShortcuts(false)}
+              aria-label={t.shortcutClose}
+            >
+              ESC
+            </button>
+          </div>
+          <ul className="shortcut-legend-list">
+            <li>
+              <kbd className="shortcut-kbd">1-5</kbd>
+              <span>{t.shortcutTabs}</span>
+            </li>
+            <li>
+              <kbd className="shortcut-kbd">Space</kbd>
+              <span>{t.shortcutPlayPause}</span>
+            </li>
+            <li>
+              <kbd className="shortcut-kbd">R</kbd>
+              <span>{t.shortcutResetCam}</span>
+            </li>
+            <li>
+              <kbd className="shortcut-kbd">L</kbd>
+              <span>{t.shortcutLocale}</span>
+            </li>
+            <li>
+              <kbd className="shortcut-kbd">?</kbd>
+              <span>{t.shortcutLegend}</span>
+            </li>
+          </ul>
+        </aside>
+      )}
     </div>
   );
 };

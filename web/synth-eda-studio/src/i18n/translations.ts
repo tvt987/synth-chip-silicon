@@ -68,10 +68,25 @@ export interface EdaTranslations {
   hudPillarsOff: string;
   hudOrbitAuto: string;
   hudOrbitManual: string;
+  hudPause: string;
+  hudResume: string;
+  hudResetCam: string;
+  hudPausedGpu: string;
+  hudReducedGpu: string;
   hudDragZoom: string;
   hudComputeSilicon: string;
   hudUcieBridges: string;
   hudHbmStacks: string;
+
+  // VIP Shortcuts
+  shortcutsBtn: string;
+  shortcutsTitle: string;
+  shortcutTabs: string;
+  shortcutPlayPause: string;
+  shortcutResetCam: string;
+  shortcutLocale: string;
+  shortcutLegend: string;
+  shortcutClose: string;
 
   // Tab 02: Wafer
   panelWaferMapTitle: string;
@@ -293,10 +308,24 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     hudPillarsOff: 'FEA PILLARS: OFF',
     hudOrbitAuto: 'ORBIT: AUTO',
     hudOrbitManual: 'ORBIT: MANUAL',
+    hudPause: 'PAUSE',
+    hudResume: 'PLAY',
+    hudResetCam: 'RESET',
+    hudPausedGpu: 'PAUSED | 0 GPU',
+    hudReducedGpu: 'REDUCED | 0 GPU',
     hudDragZoom: 'DRAG ORBIT / SCROLL ZOOM',
     hudComputeSilicon: 'COMPUTE SILICON',
     hudUcieBridges: 'UCIE 2.0 LSI BRIDGES',
     hudHbmStacks: '8x HBM4 16-HI',
+
+    shortcutsBtn: 'KEYS',
+    shortcutsTitle: 'STUDIO KEYBOARD SHORTCUTS',
+    shortcutTabs: 'Switch EDA workbenches',
+    shortcutPlayPause: 'Play / Pause 3D thermal loop',
+    shortcutResetCam: 'Reset 3D camera smoothly',
+    shortcutLocale: 'Toggle EN / VI language',
+    shortcutLegend: 'Toggle shortcut legend',
+    shortcutClose: 'Close legend',
 
     panelWaferMapTitle: '300MM WAFER DIE-MAP // EXACT CIRCULAR STEPPING',
     btnCycleSeed: 'CYCLE LOT SEED',
@@ -523,10 +552,24 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     hudPillarsOff: 'COT NHIET FEA: TAT',
     hudOrbitAuto: 'XOAY: TU DONG',
     hudOrbitManual: 'XOAY: THU CONG',
+    hudPause: 'TAM DUNG',
+    hudResume: 'CHAY',
+    hudResetCam: 'DAT LAI',
+    hudPausedGpu: 'TAM DUNG | 0 GPU',
+    hudReducedGpu: 'GIAM CHUYEN DONG | 0 GPU',
     hudDragZoom: 'KEO DE XOAY / CUON PHONG TO',
     hudComputeSilicon: 'CHIPLET TINH TOAN',
     hudUcieBridges: 'CAU UCIE 2.0 LSI',
     hudHbmStacks: '8 THAP HBM4 16-HI',
+
+    shortcutsBtn: 'PHIM TAT',
+    shortcutsTitle: 'PHIM TAT STUDIO EDA',
+    shortcutTabs: 'Chuyen tab phong sach EDA',
+    shortcutPlayPause: 'Tam dung / tiep tuc mo phong 3D',
+    shortcutResetCam: 'Dat lai goc quay camera 3D',
+    shortcutLocale: 'Chuyen doi ngon ngu EN / VI',
+    shortcutLegend: 'Bat / tat bang phim tat',
+    shortcutClose: 'Dong bang phim tat',
 
     panelWaferMapTitle: 'BAN DO DIE WAFER 300MM // XEP LUOI TRON CHINH XAC',
     btnCycleSeed: 'DOI MA LO WAFER',

@@ -8,6 +8,13 @@ import {
   temperatureToRgb,
 } from '../engines/siliconEngine';
 import type { EdaTranslations } from '../i18n/translations';
+import {
+  clampFrameDelta,
+  createFpsWindow,
+  expDampAlpha,
+  recordFpsFrame,
+  shouldRunRenderLoop,
+} from '../utils/studioMotion';
 
 export type CameraPresetId = 'isometric' | 'die_top' | 'interposer_side';
 
@@ -15,6 +22,10 @@ interface CowosPackage3DProps {
   thermal: ThermalGridResult;
   topologyId: TopologyId;
   onSelectTopology: (topo: TopologyId) => void;
+  paused?: boolean;
+  onTogglePause?: () => void;
+  resetSignal?: number;
+  onResetCamera?: () => void;
   t: EdaTranslations;
 }
 
@@ -97,9 +108,14 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
   thermal,
   topologyId,
   onSelectTopology,
+  paused = false,
+  onTogglePause,
+  resetSignal = 0,
+  onResetCamera,
   t,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const fpsPillRef = useRef<HTMLSpanElement | null>(null);
   const [cameraPreset, setCameraPreset] = useState<CameraPresetId>('isometric');
   const [showThermalPillars, setShowThermalPillars] = useState<boolean>(true);
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
@@ -109,6 +125,8 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
   const thermalRef = useRef<ThermalGridResult>(thermal);
   const showPillarsRef = useRef<boolean>(showThermalPillars);
   const autoRotateRef = useRef<boolean>(autoRotate);
+  const pausedRef = useRef<boolean>(paused);
+  const labelsRef = useRef({ paused: t.hudPausedGpu, reduced: t.hudReducedGpu });
   const targetOrbitRef = useRef({
     theta: CAMERA_PRESETS.isometric.theta,
     phi: CAMERA_PRESETS.isometric.phi,
@@ -122,10 +140,14 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
   const dieRefsRef = useRef<DieMeshRef[]>([]);
   const tracePulsesRef = useRef<TracePulse[]>([]);
   const rebuildTopologyFnRef = useRef<((topo: TopologyId) => void) | null>(null);
+  const syncLoopRef = useRef<(() => void) | null>(null);
+  const renderOnceRef = useRef<(() => void) | null>(null);
 
   thermalRef.current = thermal;
   showPillarsRef.current = showThermalPillars;
   autoRotateRef.current = autoRotate;
+  pausedRef.current = paused;
+  labelsRef.current = { paused: t.hudPausedGpu, reduced: t.hudReducedGpu };
 
   const applyCameraPreset = (preset: CameraPresetId) => {
     setCameraPreset(preset);
@@ -139,7 +161,31 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
     if (preset !== 'isometric') {
       setAutoRotate(false);
     }
+    renderOnceRef.current?.();
   };
+
+  useEffect(() => {
+    if (resetSignal > 0) {
+      setCameraPreset('isometric');
+      const cfg = CAMERA_PRESETS.isometric;
+      targetOrbitRef.current = {
+        theta: cfg.theta,
+        phi: cfg.phi,
+        radius: cfg.radius,
+        targetY: cfg.targetY,
+      };
+      setAutoRotate(true);
+      renderOnceRef.current?.();
+    }
+  }, [resetSignal]);
+
+  useEffect(() => {
+    syncLoopRef.current?.();
+  }, [paused, t.hudPausedGpu, t.hudReducedGpu]);
+
+  useEffect(() => {
+    renderOnceRef.current?.();
+  }, [thermal, showThermalPillars]);
 
   useEffect(() => {
     const container = hostRef.current;
@@ -528,6 +574,7 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
         0.08,
         Math.min(Math.PI * 0.46, targetOrbitRef.current.phi - dy * 0.0065)
       );
+      if (frameId === null) renderFrame(0, false);
     };
 
     const onPointerUp = () => {
@@ -540,6 +587,7 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
         13.0,
         Math.min(31.0, targetOrbitRef.current.radius + ev.deltaY * 0.012)
       );
+      if (frameId === null) renderFrame(0, false);
     };
 
     const domEl = renderer.domElement;
@@ -555,23 +603,42 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      if (frameId === null) renderFrame(0, false);
     };
     window.addEventListener('resize', onResize);
 
-    const clock = new THREE.Clock();
-    let frameId = 0;
+    // Wave 9: 60Hz/120Hz rAF lifecycle with visibilitychange + IntersectionObserver + reduced-motion
+    const reducedMotionQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let prefersReducedMotion = reducedMotionQuery?.matches ?? false;
+    let isDocHidden = typeof document !== 'undefined' ? document.hidden : false;
+    let isInViewport = true;
+    let frameId: number | null = null;
+    let lastFrameTs: number | null = null;
+    let simTime = 0;
+    const fpsWindow = createFpsWindow(performance.now());
+    let cachedThermalRef: ThermalGridResult | null = null;
+    const hbmMap = new Map<string, ThermalGridResult['hbm4_stacks'][number]>();
 
-    const animate = () => {
-      frameId = window.requestAnimationFrame(animate);
-      const dt = Math.min(clock.getDelta(), 0.05);
-      const elapsed = clock.elapsedTime;
+    const setFpsPillState = (text: string, state: 'live' | 'paused') => {
+      const el = fpsPillRef.current;
+      if (!el) return;
+      el.textContent = text;
+      el.dataset.state = state;
+    };
 
-      if (autoRotateRef.current && !dragging) {
-        targetOrbitRef.current.theta += dt * 0.18;
+    const renderFrame = (dt: number, advanceAnim: boolean) => {
+      if (advanceAnim) {
+        simTime += dt;
+        if (autoRotateRef.current && !dragging) {
+          targetOrbitRef.current.theta += dt * 0.18;
+        }
       }
 
-      // Smooth damped camera transition
-      const lerpFactor = Math.min(1, dt * 6.5);
+      // Frame-rate-independent exponential camera damping (60Hz / 120Hz identical)
+      const lerpFactor = advanceAnim ? 1 - Math.exp(-6.5 * dt) : 1;
       currentOrbit.theta += (targetOrbitRef.current.theta - currentOrbit.theta) * lerpFactor;
       currentOrbit.phi += (targetOrbitRef.current.phi - currentOrbit.phi) * lerpFactor;
       currentOrbit.radius += (targetOrbitRef.current.radius - currentOrbit.radius) * lerpFactor;
@@ -589,6 +656,13 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
 
       // Update live thermal pillars & die/HBM emissive heat response
       const latestThermal = thermalRef.current;
+      if (cachedThermalRef !== latestThermal) {
+        cachedThermalRef = latestThermal;
+        hbmMap.clear();
+        for (const s of latestThermal.hbm4_stacks) {
+          hbmMap.set(s.id, s);
+        }
+      }
       const grid = latestThermal.temperature_grid_c;
       const zones = latestThermal.zone_grid;
       const pillarsVisible = showPillarsRef.current;
@@ -596,6 +670,7 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
         pillarsGroupRef.current.visible = pillarsVisible;
       }
 
+      const pillarAlpha = advanceAnim ? expDampAlpha(8.0, dt) : 1;
       if (pillarsVisible) {
         for (const p of pillarRefsRef.current) {
           const tempC = grid[p.r][p.c];
@@ -609,14 +684,14 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
           const rawH = Math.max(0.08, (tempC - 30.0) / 46.0);
           const targetH = Math.min(2.75, rawH);
 
-          p.mesh.scale.y += (targetH - p.mesh.scale.y) * Math.min(1, dt * 8.0);
+          p.mesh.scale.y += (targetH - p.mesh.scale.y) * pillarAlpha;
           p.mesh.position.y = baseY + p.mesh.scale.y * 0.5;
 
           const [cr, cg, cb] = temperatureToRgb(tempC);
           p.material.color.setRGB(cr, cg, cb);
           p.material.emissive.setRGB(cr, cg, cb);
           const hotPulse =
-            tempC > 105 ? 0.62 + 0.22 * Math.sin(elapsed * 6.5 + p.r * 0.4) : 0.34;
+            tempC > 105 ? 0.62 + 0.22 * Math.sin(simTime * 6.5 + p.r * 0.4) : 0.34;
           p.material.emissiveIntensity = hotPulse;
           p.material.opacity = zone === 'INTERPOSER' ? 0.22 : 0.44;
         }
@@ -635,11 +710,10 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
         const avgT = sum / Math.max(cnt, 1);
         const [dr, dg, db] = temperatureToRgb(avgT);
         die.mat.emissive.setRGB(dr, dg, db);
-        die.mat.emissiveIntensity = avgT > 105 ? 0.72 + 0.2 * Math.sin(elapsed * 5.0) : 0.34;
+        die.mat.emissiveIntensity = avgT > 105 ? 0.72 + 0.2 * Math.sin(simTime * 5.0) : 0.34;
       }
 
       // Emissive thermal coupling on 8x HBM4 Stacks
-      const hbmMap = new Map(latestThermal.hbm4_stacks.map((s) => [s.id, s]));
       for (const hRef of hbmRefsRef.current) {
         const stack = hbmMap.get(hRef.id);
         if (!stack) continue;
@@ -648,7 +722,7 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
         hRef.capMat.emissive.setRGB(hr, hg, hb);
         hRef.bodyMat.emissive.setRGB(hr, hg, hb);
         if (stack.refresh_2x_triggered) {
-          const pulse = 0.65 + 0.3 * Math.sin(elapsed * 7.0);
+          const pulse = 0.65 + 0.3 * Math.sin(simTime * 7.0);
           hRef.capMat.emissiveIntensity = pulse;
           hRef.bodyMat.emissiveIntensity = 0.35;
         } else {
@@ -658,29 +732,138 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
       }
 
       // Animate UCIe 2.0 copper bridge micro-trace signal pulses
-      for (const p of tracePulsesRef.current) {
-        p.phase = (p.phase + dt * p.speed + 1) % 1;
-        p.mesh.position.x = p.startX + (p.endX - p.startX) * p.phase;
-        p.mesh.position.z = p.startZ + (p.endZ - p.startZ) * p.phase;
+      if (advanceAnim) {
+        for (const p of tracePulsesRef.current) {
+          p.phase = (p.phase + dt * p.speed + 1) % 1;
+          p.mesh.position.x = p.startX + (p.endX - p.startX) * p.phase;
+          p.mesh.position.z = p.startZ + (p.endZ - p.startZ) * p.phase;
+        }
       }
 
       renderer.render(scene, camera);
     };
 
-    animate();
+    const animate = (now: number) => {
+      if (
+        !shouldRunRenderLoop({
+          hidden: isDocHidden,
+          inViewport: isInViewport,
+          userPaused: pausedRef.current,
+          reducedMotion: prefersReducedMotion,
+        })
+      ) {
+        frameId = null;
+        lastFrameTs = null;
+        return;
+      }
+      frameId = window.requestAnimationFrame(animate);
+      const dt = lastFrameTs === null ? 0 : Math.min(clampFrameDelta(now, lastFrameTs, 0.05), 0.05);
+      lastFrameTs = now;
+
+      renderFrame(dt, true);
+
+      const fpsText = recordFpsFrame(fpsWindow, now, 500);
+      if (fpsText) {
+        setFpsPillState(fpsText, 'live');
+      }
+    };
+
+    const syncLoop = () => {
+      const active = shouldRunRenderLoop({
+        hidden: isDocHidden,
+        inViewport: isInViewport,
+        userPaused: pausedRef.current,
+        reducedMotion: prefersReducedMotion,
+      });
+      if (active) {
+        if (frameId === null) {
+          lastFrameTs = null;
+          fpsWindow.frames = 0;
+          fpsWindow.windowStartMs = performance.now();
+          setFpsPillState(
+            `${fpsWindow.lastFps} FPS | ${fpsWindow.lastFrameMs.toFixed(1)} ms`,
+            'live'
+          );
+          frameId = window.requestAnimationFrame(animate);
+        }
+      } else {
+        if (frameId !== null) {
+          window.cancelAnimationFrame(frameId);
+          frameId = null;
+        }
+        lastFrameTs = null;
+        setFpsPillState(
+          prefersReducedMotion ? labelsRef.current.reduced : labelsRef.current.paused,
+          'paused'
+        );
+        if (!isDocHidden && isInViewport) {
+          renderFrame(0, false);
+        }
+      }
+    };
+
+    syncLoopRef.current = syncLoop;
+    renderOnceRef.current = () => {
+      if (frameId === null && !isDocHidden && isInViewport) {
+        renderFrame(0, false);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      isDocHidden = document.hidden;
+      syncLoop();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    let intersectionObserver: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[entries.length - 1];
+          if (!entry) return;
+          isInViewport = entry.isIntersecting;
+          syncLoop();
+        },
+        { threshold: 0.05 }
+      );
+      intersectionObserver.observe(container);
+    }
+
+    const onReducedMotionChange = (ev: MediaQueryListEvent) => {
+      prefersReducedMotion = ev.matches;
+      syncLoop();
+    };
+    reducedMotionQuery?.addEventListener('change', onReducedMotionChange);
+
+    renderFrame(0, false);
+    syncLoop();
 
     return () => {
-      window.cancelAnimationFrame(frameId);
+      syncLoopRef.current = null;
+      renderOnceRef.current = null;
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId);
+      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      intersectionObserver?.disconnect();
+      reducedMotionQuery?.removeEventListener('change', onReducedMotionChange);
       domEl.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       domEl.removeEventListener('wheel', onWheel);
       window.removeEventListener('resize', onResize);
 
+      gridHelper.geometry.dispose();
+      if (Array.isArray(gridHelper.material)) {
+        gridHelper.material.forEach((m) => m.dispose());
+      } else {
+        gridHelper.material.dispose();
+      }
       disposeGroup(baseGroup);
       disposeGroup(dynamicGroup);
       disposeGroup(pillarsGroup);
       renderer.dispose();
+      container.replaceChildren();
     };
   }, []);
 
@@ -688,6 +871,7 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
   useEffect(() => {
     if (rebuildTopologyFnRef.current) {
       rebuildTopologyFnRef.current(topologyId);
+      renderOnceRef.current?.();
     }
   }, [topologyId]);
 
@@ -744,6 +928,38 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
               >
                 {autoRotate ? t.hudOrbitAuto : t.hudOrbitManual}
               </button>
+              {onTogglePause && (
+                <button
+                  type="button"
+                  className={`hud-btn ${paused ? 'active' : ''}`}
+                  onClick={onTogglePause}
+                  aria-pressed={paused}
+                  title="Space"
+                >
+                  {paused ? t.hudResume : t.hudPause}
+                </button>
+              )}
+              <button
+                type="button"
+                className="hud-btn"
+                onClick={() => {
+                  applyCameraPreset('isometric');
+                  setAutoRotate(true);
+                  onResetCamera?.();
+                }}
+                title="R"
+              >
+                {t.hudResetCam}
+              </button>
+              <span
+                ref={fpsPillRef}
+                className="stage-fps-pill mono"
+                data-testid="stage-fps-pill"
+                data-state="live"
+                aria-live="off"
+              >
+                60 FPS | 16.7 ms
+              </span>
             </div>
           </div>
 
