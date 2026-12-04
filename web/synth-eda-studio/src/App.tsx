@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { BspdnPowerEmPanel } from './components/BspdnPowerEmPanel';
 import { CowosPackage3D } from './components/CowosPackage3D';
 import { DisaggregationCostChart } from './components/DisaggregationCostChart';
 import { ThermalHeatmap2D } from './components/ThermalHeatmap2D';
@@ -9,20 +10,25 @@ import {
   DEFAULT_HBM4_POWER_PER_STACK_W,
   PROCESS_NODES,
   TOPOLOGIES,
+  VDD_NOMINAL_V,
   type CoolingModeId,
+  type PdnArchitectureId,
   type ProcessNodeId,
   type TopologyId,
   type UciePackageTierId,
+  analyzeBspdnPowerSignoff,
   analyzeWaferYield,
   buildSiliconSignoff,
   solveThermalGrid,
 } from './engines/siliconEngine';
+import { TRANSLATIONS, type Locale } from './i18n/translations';
 
-type WorkbenchTab = 'thermal' | 'wafer' | 'ucie';
+type WorkbenchTab = 'thermal' | 'wafer' | 'ucie' | 'power';
 
 const WAFER_SEEDS = [42031337, 88104219, 13379001];
 
 export const App: React.FC = () => {
+  const [locale, setLocale] = useState<Locale>('en');
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('thermal');
 
   // Shared Silicon & Packaging State
@@ -39,6 +45,15 @@ export const App: React.FC = () => {
   const [ucieTier, setUcieTier] = useState<UciePackageTierId>('advanced_cowos_l');
   const [ucieDataRate, setUcieDataRate] = useState<number>(32);
   const [ucieUtilization, setUcieUtilization] = useState<number>(0.75);
+
+  // v2.0 BSPDN Power Delivery & Electromigration State
+  const [pdnArch, setPdnArch] = useState<PdnArchitectureId>('bspdn_powervia');
+  const [vddV, setVddV] = useState<number>(VDD_NOMINAL_V);
+  const [syncFeaTj, setSyncFeaTj] = useState<boolean>(true);
+  const [manualTjC, setManualTjC] = useState<number>(98);
+  const [diDtBurst, setDiDtBurst] = useState<number>(1.0);
+
+  const t = TRANSLATIONS[locale];
 
   const waferAnalysis = useMemo(
     () => analyzeWaferYield(nodeId, topologyId, d0PerCm2, WAFER_SEEDS[waferSeedIdx]),
@@ -82,19 +97,60 @@ export const App: React.FC = () => {
     ]
   );
 
+  const effectivePowerTjC = useMemo(() => {
+    const raw = syncFeaTj ? thermalResult.telemetry.tj_max_c : manualTjC;
+    return Math.max(25.0, Math.min(150.0, raw));
+  }, [syncFeaTj, thermalResult.telemetry.tj_max_c, manualTjC]);
+
+  const powerSignoff = useMemo(
+    () =>
+      analyzeBspdnPowerSignoff(
+        nodeId,
+        topologyId,
+        pdnArch,
+        computeTdpW,
+        vddV,
+        effectivePowerTjC,
+        diDtBurst
+      ),
+    [nodeId, topologyId, pdnArch, computeTdpW, vddV, effectivePowerTjC, diDtBurst]
+  );
+
   const handleNodeChange = (nextNode: ProcessNodeId) => {
     setNodeId(nextNode);
     setD0PerCm2(PROCESS_NODES[nextNode].default_d0);
   };
 
-  const applyThermalPreset = (
-    topo: TopologyId,
-    tdp: number,
-    cool: CoolingModeId
-  ) => {
+  const applyThermalPreset = (topo: TopologyId, tdp: number, cool: CoolingModeId) => {
     setTopologyId(topo);
     setComputeTdpW(tdp);
     setCoolingMode(cool);
+  };
+
+  const applyPowerPreset = (preset: 'fspdn_fail' | 'powervia_pass' | 'em_stress') => {
+    if (preset === 'fspdn_fail') {
+      setPdnArch('fspdn_frontside');
+      setComputeTdpW(700);
+      setVddV(0.75);
+      setDiDtBurst(1.0);
+      setSyncFeaTj(false);
+      setManualTjC(98);
+    } else if (preset === 'powervia_pass') {
+      setPdnArch('bspdn_powervia');
+      setComputeTdpW(1200);
+      setVddV(0.75);
+      setDiDtBurst(1.0);
+      setCoolingMode('two_phase_immersion');
+      setTopologyId('quad_205');
+      setSyncFeaTj(true);
+    } else {
+      setPdnArch('bspdn_powervia');
+      setComputeTdpW(1200);
+      setVddV(0.75);
+      setDiDtBurst(1.25);
+      setSyncFeaTj(false);
+      setManualTjC(125);
+    }
   };
 
   const verdictClass =
@@ -110,22 +166,43 @@ export const App: React.FC = () => {
     <div className="app-shell">
       {/* Top Architectural Header */}
       <header className="top-header">
-        <div className="brand-block">
-          <span className="brand-kicker">
-            SYNTH-CHIP-SILICON // TSMC CLEANROOM LITHOGRAPHY EDA STUDIO v1.0
-          </span>
-          <h1 className="brand-title">
-            3nm GAA Chiplet Floorplan, 2.5D CoWoS-L Thermal FEA &amp; 300mm Wafer Yield Studio
-          </h1>
+        <div className="brand-row">
+          <div className="brand-block">
+            <span className="brand-kicker">{t.brandKicker}</span>
+            <h1 className="brand-title">{t.brandTitle}</h1>
+          </div>
+
+          <div
+            className="lang-toggle-group"
+            role="group"
+            aria-label={t.langToggleLabel}
+          >
+            <button
+              type="button"
+              className={`lang-btn ${locale === 'en' ? 'active' : ''}`}
+              aria-pressed={locale === 'en'}
+              onClick={() => setLocale('en')}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              className={`lang-btn ${locale === 'vi' ? 'active' : ''}`}
+              aria-pressed={locale === 'vi'}
+              onClick={() => setLocale('vi')}
+            >
+              VI
+            </button>
+          </div>
         </div>
 
         <div className="header-status-strip">
           <div className="telemetry-pill">
-            <span className="label">NODE</span>
+            <span className="label">{t.pillNode}</span>
             <span className="value text-euv">{PROCESS_NODES[nodeId].label}</span>
           </div>
           <div className="telemetry-pill">
-            <span className="label">TJ_MAX</span>
+            <span className="label">{t.pillTjMax}</span>
             <span
               className={`value ${
                 telemetry.thermal_throttling_tripped
@@ -139,7 +216,7 @@ export const App: React.FC = () => {
             </span>
           </div>
           <div className="telemetry-pill">
-            <span className="label">HBM4_MAX</span>
+            <span className="label">{t.pillHbm4Max}</span>
             <span
               className={`value ${
                 telemetry.hbm4_refresh_penalty_active ? 'text-copper' : 'text-cyan'
@@ -149,40 +226,58 @@ export const App: React.FC = () => {
             </span>
           </div>
           <div className="telemetry-pill">
-            <span className="label">4x PKG SAVINGS</span>
+            <span className="label">{t.pillPkgSavings}</span>
             <span className="value text-emerald">
               -{waferAnalysis.quad_disaggregation_savings_pct.toFixed(1)}%
+            </span>
+          </div>
+          <div className="telemetry-pill">
+            <span className="label">{t.pillIrDrop}</span>
+            <span
+              className={`value ${
+                powerSignoff.selected.timing_closure_violated ? 'text-crimson' : 'text-cyan'
+              }`}
+            >
+              {powerSignoff.selected.total_ir_drop_pct.toFixed(2)}%
             </span>
           </div>
           <span className={`verdict-badge ${verdictClass}`}>{signoffReport.signoff_verdict}</span>
         </div>
       </header>
 
-      {/* 3 Workbench Tabs */}
+      {/* 4 Workbench Tabs */}
       <nav className="tab-bar" aria-label="EDA Studio Workbenches">
         <button
           type="button"
           className={`tab-btn ${activeTab === 'thermal' ? 'active' : ''}`}
           onClick={() => setActiveTab('thermal')}
         >
-          <span>01 // 3D COWOS CHIPLET PACKAGE &amp; THERMAL FEA</span>
-          <span className="tab-subtag">16x16 GAUSS-SEIDEL</span>
+          <span className="tab-title">{t.tab01Title}</span>
+          <span className="tab-subtag">{t.tab01Sub}</span>
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === 'wafer' ? 'active' : ''}`}
           onClick={() => setActiveTab('wafer')}
         >
-          <span>02 // 300MM WAFER YIELD &amp; DISAGGREGATION FINOPS</span>
-          <span className="tab-subtag">NEG-BINOMIAL / MURPHY</span>
+          <span className="tab-title">{t.tab02Title}</span>
+          <span className="tab-subtag">{t.tab02Sub}</span>
         </button>
         <button
           type="button"
           className={`tab-btn ${activeTab === 'ucie' ? 'active' : ''}`}
           onClick={() => setActiveTab('ucie')}
         >
-          <span>03 // UCIE 2.0 INTERCONNECT &amp; DEF FLOORPLAN EXPORT</span>
-          <span className="tab-subtag">DEF 5.8 + SIGN-OFF</span>
+          <span className="tab-title">{t.tab03Title}</span>
+          <span className="tab-subtag">{t.tab03Sub}</span>
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'power' ? 'active' : ''}`}
+          onClick={() => setActiveTab('power')}
+        >
+          <span className="tab-title">{t.tab04Title}</span>
+          <span className="tab-subtag">{t.tab04Sub}</span>
         </button>
       </nav>
 
@@ -192,12 +287,10 @@ export const App: React.FC = () => {
           {/* Left Column: 3D Viewport + Thermal Telemetry + Cooling Comparison */}
           <section className="panel">
             <div className="panel-header">
-              <h2 className="panel-title">
-                2.5D COWOS-L SILICON PACKAGE // LIVE 3D THERMAL DIFFUSION FIELD
-              </h2>
+              <h2 className="panel-title">{t.panel3dTitle}</h2>
               <span className="panel-meta">
                 {TOPOLOGIES[topologyId].label} | {COOLING_MODES[coolingMode].short_label} |{' '}
-                {pb.total_package_power_w.toFixed(0)}W TOTAL
+                {pb.total_package_power_w.toFixed(0)}W {t.totalSuffix}
               </span>
             </div>
 
@@ -205,12 +298,13 @@ export const App: React.FC = () => {
               thermal={thermalResult}
               topologyId={topologyId}
               onSelectTopology={setTopologyId}
+              t={t}
             />
 
             <div className="panel-body">
               <div className="kpi-grid">
                 <div className="kpi-card">
-                  <span className="kpi-label">PEAK JUNCTION TJ_MAX</span>
+                  <span className="kpi-label">{t.kpiTjMax}</span>
                   <span
                     className={`kpi-value ${
                       telemetry.thermal_throttling_tripped ? 'text-crimson' : 'text-emerald'
@@ -219,7 +313,7 @@ export const App: React.FC = () => {
                     {telemetry.tj_max_c.toFixed(1)} C
                   </span>
                   <span className="kpi-sub">
-                    MARGIN:{' '}
+                    {t.marginLabel}:{' '}
                     {telemetry.thermal_margin_c >= 0
                       ? `+${telemetry.thermal_margin_c.toFixed(1)}C`
                       : `${telemetry.thermal_margin_c.toFixed(1)}C`}{' '}
@@ -228,7 +322,7 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="kpi-card">
-                  <span className="kpi-label">HBM4 PEAK COUPLED TEMP</span>
+                  <span className="kpi-label">{t.kpiHbm4Temp}</span>
                   <span
                     className={`kpi-value ${
                       telemetry.hbm4_refresh_penalty_active ? 'text-copper' : 'text-cyan'
@@ -237,28 +331,28 @@ export const App: React.FC = () => {
                     {telemetry.hbm4_max_c.toFixed(1)} C
                   </span>
                   <span className="kpi-sub">
-                    REFRESH: {telemetry.hbm4_refresh_rate_multiplier.toFixed(0)}x (LIMIT 85C)
+                    {t.refreshLabel}: {telemetry.hbm4_refresh_rate_multiplier.toFixed(0)}x ({t.limitLabel} 85C)
                   </span>
                 </div>
 
                 <div className="kpi-card">
-                  <span className="kpi-label">TOTAL PACKAGE POWER</span>
+                  <span className="kpi-label">{t.kpiTotalPower}</span>
                   <span className="kpi-value text-euv">
                     {pb.total_package_power_w.toFixed(0)} W
                   </span>
                   <span className="kpi-sub">
-                    {pb.compute_tdp_w.toFixed(0)}W LOGIC + {pb.hbm4_total_w.toFixed(0)}W HBM4 +{' '}
+                    {pb.compute_tdp_w.toFixed(0)}W {t.logicLabel} + {pb.hbm4_total_w.toFixed(0)}W HBM4 +{' '}
                     {pb.ucie_bridges_w.toFixed(1)}W UCIE
                   </span>
                 </div>
 
                 <div className="kpi-card">
-                  <span className="kpi-label">COMPUTE HEAT FLUX</span>
+                  <span className="kpi-label">{t.kpiHeatFlux}</span>
                   <span className="kpi-value text-copper">
                     {pb.compute_power_density_w_cm2.toFixed(1)}
                   </span>
                   <span className="kpi-sub">
-                    W/cm2 | {conv.iterations} SOR ITERS (ERR {conv.energy_balance_error_w.toExponential(1)}W)
+                    W/cm2 | {conv.iterations} {t.sorItersLabel} (ERR {conv.energy_balance_error_w.toExponential(1)}W)
                   </span>
                 </div>
               </div>
@@ -267,27 +361,19 @@ export const App: React.FC = () => {
               {telemetry.thermal_throttling_tripped && (
                 <div className="alarm-banner alarm-crimson">
                   <strong>
-                    THERMAL THROTTLING ALARM TRIPPED // TJ_MAX = {telemetry.tj_max_c.toFixed(2)} C
-                    EXCEEDS 105.0 C SILICON LIMIT
+                    {t.alarmThrottleTitle} // TJ_MAX = {telemetry.tj_max_c.toFixed(2)} C &gt; 105.0 C
                   </strong>
-                  <span>
-                    Clock frequency and voltage guardband tripped by{' '}
-                    {Math.abs(telemetry.thermal_margin_c).toFixed(2)} C. Switch to Direct-to-Chip
-                    Liquid (0.065 C/W) or Two-Phase Immersion (0.038 C/W) to restore boost clocks.
-                  </span>
+                  <span>{t.alarmThrottleDesc}</span>
                 </div>
               )}
 
               {telemetry.hbm4_refresh_penalty_active && (
                 <div className="alarm-banner alarm-copper">
                   <strong>
-                    HBM4 THERMAL COUPLING WARNING // PEAK STACK {telemetry.hbm4_max_c.toFixed(2)} C
-                    &gt; 85.0 C JEDEC THRESHOLD
+                    {t.alarmHbmTitle} ({telemetry.hbm4_max_c.toFixed(2)} C)
                   </strong>
                   <span>
-                    Lateral CoWoS-L interposer heat flow forces 2x tREFI refresh rate across hot
-                    HBM4 stacks, imposing -{telemetry.hbm4_bandwidth_derating_pct.toFixed(1)}%
-                    effective memory bandwidth derating.
+                    {t.alarmHbmDesc} (-{telemetry.hbm4_bandwidth_derating_pct.toFixed(1)}% BW)
                   </span>
                 </div>
               )}
@@ -295,83 +381,84 @@ export const App: React.FC = () => {
               {!telemetry.thermal_throttling_tripped && !telemetry.hbm4_refresh_penalty_active && (
                 <div className="alarm-banner alarm-emerald">
                   <strong>
-                    THERMAL ENVELOPE CLEAR // TJ_MAX {telemetry.tj_max_c.toFixed(2)} C | HBM4_MAX{' '}
+                    {t.alarmClearTitle} // TJ_MAX {telemetry.tj_max_c.toFixed(2)} C | HBM4_MAX{' '}
                     {telemetry.hbm4_max_c.toFixed(2)} C
                   </strong>
-                  <span>
-                    Steady-state Gauss-Seidel FEA confirms full boost residency with 1x nominal HBM4
-                    refresh rate across all 8 stacks.
-                  </span>
+                  <span>{t.alarmClearDesc}</span>
                 </div>
               )}
 
               {/* Cooling Mode Comparison Matrix */}
-              <table className="eda-table">
-                <thead>
-                  <tr>
-                    <th>COOLING ARCHITECTURE</th>
-                    <th className="num-right">R_TH</th>
-                    <th className="num-right">TJ_MAX</th>
-                    <th className="num-right">HBM4_MAX</th>
-                    <th className="num-right">VERDICT</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {thermalResult.cooling_comparison.map((row) => (
-                    <tr
-                      key={row.cooling_mode}
-                      className={row.cooling_mode === coolingMode ? 'row-highlight' : ''}
-                    >
-                      <td>{row.label}</td>
-                      <td className="num-right">{row.r_th_c_per_w.toFixed(3)} C/W</td>
-                      <td
-                        className={`num-right ${
-                          row.throttling_tripped ? 'text-crimson' : 'text-emerald'
-                        }`}
-                      >
-                        {row.tj_max_c.toFixed(1)} C
-                      </td>
-                      <td
-                        className={`num-right ${
-                          row.hbm4_refresh_penalty ? 'text-copper' : 'text-cyan'
-                        }`}
-                      >
-                        {row.hbm4_max_c.toFixed(1)} C
-                      </td>
-                      <td
-                        className={`num-right ${
-                          row.throttling_tripped
-                            ? 'text-crimson'
-                            : row.hbm4_refresh_penalty
-                              ? 'text-copper'
-                              : 'text-emerald'
-                        }`}
-                      >
-                        {row.throttling_tripped
-                          ? 'THROTTLE'
-                          : row.hbm4_refresh_penalty
-                            ? 'HBM 2x REF'
-                            : 'PASS'}
-                      </td>
+              <div className="table-scroll-wrap">
+                <table className="eda-table">
+                  <thead>
+                    <tr>
+                      <th>{t.tblCoolingArch}</th>
+                      <th className="num-right">R_TH</th>
+                      <th className="num-right">TJ_MAX</th>
+                      <th className="num-right">HBM4_MAX</th>
+                      <th className="num-right">{t.tblVerdict}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {thermalResult.cooling_comparison.map((row) => (
+                      <tr
+                        key={row.cooling_mode}
+                        className={row.cooling_mode === coolingMode ? 'row-highlight' : ''}
+                        onClick={() => setCoolingMode(row.cooling_mode)}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <td>{row.label}</td>
+                        <td className="num-right">{row.r_th_c_per_w.toFixed(3)} C/W</td>
+                        <td
+                          className={`num-right ${
+                            row.throttling_tripped ? 'text-crimson' : 'text-emerald'
+                          }`}
+                        >
+                          {row.tj_max_c.toFixed(1)} C
+                        </td>
+                        <td
+                          className={`num-right ${
+                            row.hbm4_refresh_penalty ? 'text-copper' : 'text-cyan'
+                          }`}
+                        >
+                          {row.hbm4_max_c.toFixed(1)} C
+                        </td>
+                        <td
+                          className={`num-right ${
+                            row.throttling_tripped
+                              ? 'text-crimson'
+                              : row.hbm4_refresh_penalty
+                                ? 'text-copper'
+                                : 'text-emerald'
+                          }`}
+                        >
+                          {row.throttling_tripped
+                            ? t.verdictThrottle
+                            : row.hbm4_refresh_penalty
+                              ? t.verdictHbm2x
+                              : t.verdictPass}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </section>
 
           {/* Right Column: Controls + 16x16 FEA Contour Probe */}
-          <aside style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <aside className="side-column">
             <section className="panel">
               <div className="panel-header">
-                <h2 className="panel-title">THERMAL &amp; FLOORPLAN CONTROL DECK</h2>
+                <h2 className="panel-title">{t.panelControlDeck}</h2>
                 <span className="panel-meta">T_AMB: 25.0 C</span>
               </div>
 
               <div className="panel-body">
                 <div className="control-group">
                   <div className="control-label-row">
-                    <span>FLOORPLAN DISAGGREGATION TOPOLOGY</span>
+                    <span>{t.ctrlFloorplanTopo}</span>
                     <span className="control-val">
                       {TOPOLOGIES[topologyId].total_silicon_area_mm2} mm2
                     </span>
@@ -392,7 +479,7 @@ export const App: React.FC = () => {
 
                 <div className="control-group">
                   <div className="control-label-row">
-                    <span>COMPUTE SILICON TDP</span>
+                    <span>{t.ctrlComputeTdp}</span>
                     <span className="control-val">{computeTdpW} W</span>
                   </div>
                   <input
@@ -405,25 +492,17 @@ export const App: React.FC = () => {
                     className="eda-slider"
                     aria-label="Compute Chiplet TDP Watts"
                   />
-                  <div
-                    className="mono"
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      fontSize: '10px',
-                      color: '#647494',
-                    }}
-                  >
+                  <div className="slider-ticks mono">
                     <span>300W (PCIe)</span>
                     <span>700W (SXM)</span>
-                    <span>1000W (AI RACK)</span>
-                    <span>1200W (NEXT-GEN)</span>
+                    <span>1000W (RACK)</span>
+                    <span>1200W (NEXT)</span>
                   </div>
                 </div>
 
                 <div className="control-group">
                   <div className="control-label-row">
-                    <span>THERMAL COOLING ARCHITECTURE</span>
+                    <span>{t.ctrlCoolingArch}</span>
                     <span className="control-val">
                       R_TH = {COOLING_MODES[coolingMode].r_th_c_per_w} C/W
                     </span>
@@ -446,7 +525,7 @@ export const App: React.FC = () => {
 
                 <div className="control-group">
                   <div className="control-label-row">
-                    <span>QUICK EDA STRESS SCENARIOS</span>
+                    <span>{t.ctrlQuickScenarios}</span>
                     <span className="panel-meta">1-CLICK</span>
                   </div>
                   <div className="segmented-row">
@@ -478,11 +557,11 @@ export const App: React.FC = () => {
 
             <section className="panel">
               <div className="panel-header">
-                <h2 className="panel-title">16x16 FEA THERMAL CONTOUR &amp; HBM4 COUPLING</h2>
+                <h2 className="panel-title">{t.panelHeatmapTitle}</h2>
                 <span className="panel-meta">4.0mm / CELL</span>
               </div>
               <div className="panel-body">
-                <ThermalHeatmap2D thermal={thermalResult} />
+                <ThermalHeatmap2D thermal={thermalResult} t={t} />
               </div>
             </section>
           </aside>
@@ -494,20 +573,20 @@ export const App: React.FC = () => {
         <main className="workbench-grid-two">
           <section className="panel">
             <div className="panel-header">
-              <h2 className="panel-title">300MM WAFER DIE-MAP // EXACT CIRCULAR STEPPING</h2>
+              <h2 className="panel-title">{t.panelWaferMapTitle}</h2>
               <button
                 type="button"
                 className="hud-btn active-cyan"
                 onClick={() => setWaferSeedIdx((i) => (i + 1) % WAFER_SEEDS.length)}
               >
-                CYCLE LOT SEED #{waferSeedIdx + 1}
+                {t.btnCycleSeed} #{waferSeedIdx + 1}
               </button>
             </div>
 
             <div className="panel-body">
               <div className="control-group">
                 <div className="control-label-row">
-                  <span>FOUNDRY PROCESS NODE</span>
+                  <span>{t.ctrlFoundryNode}</span>
                   <span className="control-val">
                     WAFER: ${PROCESS_NODES[nodeId].wafer_cost_usd.toLocaleString()} | ALPHA ={' '}
                     {PROCESS_NODES[nodeId].clustering_alpha}
@@ -529,7 +608,7 @@ export const App: React.FC = () => {
 
               <div className="control-group">
                 <div className="control-label-row">
-                  <span>INSPECTED WAFER DIE FLOORPLAN</span>
+                  <span>{t.ctrlInspectedDie}</span>
                   <span className="control-val">
                     {TOPOLOGIES[topologyId].single_die_area_mm2} mm2 / DIE
                   </span>
@@ -550,7 +629,7 @@ export const App: React.FC = () => {
 
               <div className="control-group">
                 <div className="control-label-row">
-                  <span>DEFECT DENSITY D0 (DEFECTS / CM2)</span>
+                  <span>{t.ctrlDefectDensity}</span>
                   <span className="control-val">{d0PerCm2.toFixed(2)} def/cm2</span>
                 </div>
                 <input
@@ -563,38 +642,30 @@ export const App: React.FC = () => {
                   className="eda-slider"
                   aria-label="Wafer Defect Density D0"
                 />
-                <div
-                  className="mono"
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    fontSize: '10px',
-                    color: '#647494',
-                  }}
-                >
+                <div className="slider-ticks mono">
                   <span>0.05 (MATURE)</span>
                   <span>0.14 (3nm HVM)</span>
                   <span>0.24 (2nm RAMP)</span>
-                  <span>0.45 (EARLY RISK)</span>
+                  <span>0.45 (RISK)</span>
                 </div>
               </div>
 
-              <WaferYieldSvg wafer={waferAnalysis} />
+              <WaferYieldSvg wafer={waferAnalysis} t={t} />
             </div>
           </section>
 
           <section className="panel">
             <div className="panel-header">
-              <h2 className="panel-title">MONOLITHIC VS CHIPLET COST-PER-GOOD-PACKAGE FINOPS</h2>
+              <h2 className="panel-title">{t.panelFinopsTitle}</h2>
               <span className="panel-meta text-emerald">
-                4x SAVINGS: -{waferAnalysis.quad_disaggregation_savings_pct.toFixed(1)}%
+                4x: -{waferAnalysis.quad_disaggregation_savings_pct.toFixed(1)}%
               </span>
             </div>
 
             <div className="panel-body">
               <div className="kpi-grid-3">
                 <div className="kpi-card">
-                  <span className="kpi-label">NEG-BINOMIAL YIELD</span>
+                  <span className="kpi-label">{t.kpiNbYield}</span>
                   <span className="kpi-value text-emerald">
                     {(waferAnalysis.selected.negative_binomial_yield * 100).toFixed(1)}%
                   </span>
@@ -604,7 +675,7 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="kpi-card">
-                  <span className="kpi-label">COST / GOOD DIE</span>
+                  <span className="kpi-label">{t.kpiCostPerDie}</span>
                   <span className="kpi-value text-cyan">
                     ${waferAnalysis.selected.cost_per_good_die_usd.toFixed(0)}
                   </span>
@@ -614,85 +685,81 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="kpi-card">
-                  <span className="kpi-label">GOOD PKG COST</span>
+                  <span className="kpi-label">{t.kpiGoodPkgCost}</span>
                   <span className="kpi-value text-euv">
                     ${waferAnalysis.selected.total_cost_per_good_package_usd.toFixed(0)}
                   </span>
                   <span className="kpi-sub">
-                    {waferAnalysis.selected.transistor_count_billions.toFixed(1)}B TRANSISTORS
+                    {waferAnalysis.selected.transistor_count_billions.toFixed(1)}B TR
                   </span>
                 </div>
               </div>
 
-              <DisaggregationCostChart wafer={waferAnalysis} />
+              <DisaggregationCostChart wafer={waferAnalysis} t={t} />
 
-              <table className="eda-table">
-                <thead>
-                  <tr>
-                    <th>TOPOLOGY</th>
-                    <th className="num-right">DPW</th>
-                    <th className="num-right">NB YIELD</th>
-                    <th className="num-right">MURPHY</th>
-                    <th className="num-right">$/GOOD PKG</th>
-                    <th className="num-right">VS MONO</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(['monolithic_814', 'dual_410', 'quad_205'] as TopologyId[]).map((tid) => {
-                    const row = waferAnalysis.comparisons[tid];
-                    return (
-                      <tr
-                        key={tid}
-                        className={tid === topologyId ? 'row-highlight' : ''}
-                        onClick={() => setTopologyId(tid)}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        <td>{row.label}</td>
-                        <td className="num-right">{row.gross_dies_per_wafer}</td>
-                        <td className="num-right">
-                          {(row.negative_binomial_yield * 100).toFixed(1)}%
-                        </td>
-                        <td className="num-right">{(row.murphy_yield * 100).toFixed(1)}%</td>
-                        <td className="num-right">
-                          ${row.total_cost_per_good_package_usd.toFixed(2)}
-                        </td>
-                        <td
-                          className={`num-right ${
-                            row.cost_reduction_vs_monolithic_pct > 0
-                              ? 'text-emerald'
-                              : 'text-crimson'
-                          }`}
+              <div className="table-scroll-wrap">
+                <table className="eda-table">
+                  <thead>
+                    <tr>
+                      <th>{t.tblTopology}</th>
+                      <th className="num-right">DPW</th>
+                      <th className="num-right">{t.tblNbYield}</th>
+                      <th className="num-right">{t.tblMurphy}</th>
+                      <th className="num-right">{t.tblGoodPkg}</th>
+                      <th className="num-right">{t.tblVsMono}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(['monolithic_814', 'dual_410', 'quad_205'] as TopologyId[]).map((tid) => {
+                      const row = waferAnalysis.comparisons[tid];
+                      return (
+                        <tr
+                          key={tid}
+                          className={tid === topologyId ? 'row-highlight' : ''}
+                          onClick={() => setTopologyId(tid)}
+                          style={{ cursor: 'pointer' }}
                         >
-                          {row.cost_reduction_vs_monolithic_pct > 0
-                            ? `-${row.cost_reduction_vs_monolithic_pct.toFixed(1)}%`
-                            : 'BASELINE'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          <td>{row.label}</td>
+                          <td className="num-right">{row.gross_dies_per_wafer}</td>
+                          <td className="num-right">
+                            {(row.negative_binomial_yield * 100).toFixed(1)}%
+                          </td>
+                          <td className="num-right">{(row.murphy_yield * 100).toFixed(1)}%</td>
+                          <td className="num-right">
+                            ${row.total_cost_per_good_package_usd.toFixed(2)}
+                          </td>
+                          <td
+                            className={`num-right ${
+                              row.cost_reduction_vs_monolithic_pct > 0
+                                ? 'text-emerald'
+                                : 'text-crimson'
+                            }`}
+                          >
+                            {row.cost_reduction_vs_monolithic_pct > 0
+                              ? `-${row.cost_reduction_vs_monolithic_pct.toFixed(1)}%`
+                              : t.baselineLabel}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
 
               <div className="alarm-banner alarm-emerald">
                 <strong>
-                  CHIPLET DISAGGREGATION VERDICT // {PROCESS_NODES[nodeId].label} @ D0=
-                  {d0PerCm2.toFixed(2)} def/cm2
+                  {t.verdictDisaggTitle} // {PROCESS_NODES[nodeId].label} @ D0={d0PerCm2.toFixed(2)}
                 </strong>
                 <span>
-                  Partitioning an 814mm2 reticle-limit die into 4x 205mm2 GAA chiplets increases
-                  KGD yield from{' '}
+                  {t.verdictDisaggBody} (
                   {(waferAnalysis.comparisons.monolithic_814.negative_binomial_yield * 100).toFixed(
                     1
                   )}
-                  % to{' '}
-                  {(waferAnalysis.comparisons.quad_205.negative_binomial_yield * 100).toFixed(1)}%
-                  and cuts packaged compute cost by{' '}
-                  {waferAnalysis.quad_disaggregation_savings_pct.toFixed(1)}% ($
-                  {waferAnalysis.comparisons.monolithic_814.total_cost_per_good_package_usd.toFixed(
-                    0
-                  )}{' '}
-                  to $
-                  {waferAnalysis.comparisons.quad_205.total_cost_per_good_package_usd.toFixed(0)}).
+                  % -&gt;{' '}
+                  {(waferAnalysis.comparisons.quad_205.negative_binomial_yield * 100).toFixed(1)}%,
+                  ${waferAnalysis.comparisons.monolithic_814.total_cost_per_good_package_usd.toFixed(0)}{' '}
+                  -&gt; ${waferAnalysis.comparisons.quad_205.total_cost_per_good_package_usd.toFixed(0)}
+                  , -{waferAnalysis.quad_disaggregation_savings_pct.toFixed(1)}%).
                 </span>
               </div>
             </div>
@@ -711,17 +778,38 @@ export const App: React.FC = () => {
             onChangeUcieDataRate={setUcieDataRate}
             ucieUtilization={ucieUtilization}
             onChangeUcieUtilization={setUcieUtilization}
+            t={t}
+          />
+        </main>
+      )}
+
+      {/* TAB 04: IR-DROP POWER DELIVERY (BSPDN) & ELECTROMIGRATION (EM) SIGN-OFF */}
+      {activeTab === 'power' && (
+        <main>
+          <BspdnPowerEmPanel
+            powerSignoff={powerSignoff}
+            pdnArch={pdnArch}
+            onSelectPdnArch={setPdnArch}
+            vddV={vddV}
+            onChangeVddV={setVddV}
+            computeTdpW={computeTdpW}
+            onChangeComputeTdpW={setComputeTdpW}
+            syncFeaTj={syncFeaTj}
+            onToggleSyncFeaTj={setSyncFeaTj}
+            feaTjMaxC={thermalResult.telemetry.tj_max_c}
+            manualTjC={manualTjC}
+            onChangeManualTjC={setManualTjC}
+            diDtBurst={diDtBurst}
+            onChangeDiDtBurst={setDiDtBurst}
+            onApplyPreset={applyPowerPreset}
+            t={t}
           />
         </main>
       )}
 
       <footer className="footer-strip">
-        <span>
-          SYNTH-CHIP-SILICON // DETERMINISTIC TS BROWSER TWIN + PYTHON 3.12 FASTAPI EDA BACKEND
-        </span>
-        <span>
-          300mm WAFER (3mm EXCLUSION, 80um SCRIBE) // 2.5D COWOS-L 16x16 GAUSS-SEIDEL FEA // UCIE 2.0
-        </span>
+        <span>{t.footerLeft}</span>
+        <span>{t.footerRight}</span>
       </footer>
     </div>
   );

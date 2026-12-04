@@ -5,23 +5,22 @@ import {
   type WaferDieCell,
   type WaferYieldAnalysis,
 } from '../engines/siliconEngine';
+import type { EdaTranslations } from '../i18n/translations';
 
 interface WaferYieldSvgProps {
   wafer: WaferYieldAnalysis;
+  t: EdaTranslations;
 }
 
-export const WaferYieldSvg: React.FC<WaferYieldSvgProps> = ({ wafer }) => {
+export const WaferYieldSvg: React.FC<WaferYieldSvgProps> = ({ wafer, t }) => {
   const [hoveredDie, setHoveredDie] = useState<WaferDieCell | null>(null);
   const { wafer_map: wm, selected } = wafer;
-
-  // Map mm [-162..162] to SVG viewBox [-164..164]
-  const vb = 164;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
       <div style={{ display: 'flex', justifyContent: 'center', position: 'relative' }}>
         <svg
-          viewBox={`${-vb} ${-vb} ${vb * 2} ${vb * 2}`}
+          viewBox="-166 -168 332 336"
           width="100%"
           style={{ maxWidth: '410px', height: 'auto', display: 'block' }}
           role="img"
@@ -129,33 +128,33 @@ export const WaferYieldSvg: React.FC<WaferYieldSvgProps> = ({ wafer }) => {
           {/* Dimension Annotations */}
           <text
             x="0"
-            y={-WAFER_RADIUS_MM - 5}
+            y={-WAFER_RADIUS_MM - 7}
             textAnchor="middle"
-            fill="#647494"
-            fontSize="6.5"
+            fill="#8292B2"
+            fontSize="6.4"
             fontFamily="JetBrains Mono, monospace"
           >
-            300.0mm WAFER // 3.0mm EDGE EXCLUSION // 80um SCRIBE LANE
+            {t.waferBanner}
           </text>
         </svg>
       </div>
 
       <div className="kpi-grid-3">
         <div className="kpi-card">
-          <span className="kpi-label">GOOD KGD DIES (MAP)</span>
+          <span className="kpi-label">{t.kpiGoodKgd}</span>
           <span className="kpi-value text-emerald">{wm.simulated_good_dies}</span>
           <span className="kpi-sub">
-            OF {wm.total_dies} GROSS DPW ({wm.simulated_yield_pct.toFixed(1)}%)
+            / {wm.total_dies} DPW ({wm.simulated_yield_pct.toFixed(1)}%)
           </span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">DEFECT-HIT DIES</span>
+          <span className="kpi-label">{t.kpiDefectHit}</span>
           <span className="kpi-value text-crimson">{wm.simulated_defective_dies}</span>
-          <span className="kpi-sub">{wm.defect_count} CLUSTERED PARTICLE HITS</span>
+          <span className="kpi-sub">{wm.defect_count} DEFECT HITS</span>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">
-            {hoveredDie ? `DIE #${hoveredDie.id} PROBE` : 'SILICON UTILIZATION'}
+            {hoveredDie ? `${t.kpiDieProbe} #${hoveredDie.id}` : t.kpiSiliconUtil}
           </span>
           <span className="kpi-value text-cyan">
             {hoveredDie

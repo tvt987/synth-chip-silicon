@@ -1,20 +1,22 @@
 import React from 'react';
 import type { WaferYieldAnalysis } from '../engines/siliconEngine';
+import type { EdaTranslations } from '../i18n/translations';
 
 interface DisaggregationCostChartProps {
   wafer: WaferYieldAnalysis;
+  t: EdaTranslations;
 }
 
-export const DisaggregationCostChart: React.FC<DisaggregationCostChartProps> = ({ wafer }) => {
+export const DisaggregationCostChart: React.FC<DisaggregationCostChartProps> = ({ wafer, t }) => {
   const curve = wafer.d0_sweep_curve;
   const activeD0 = wafer.process_node.d0_per_cm2;
 
   const width = 560;
-  const height = 260;
-  const padL = 58;
+  const height = 272;
+  const padL = 62;
   const padR = 22;
-  const padT = 22;
-  const padB = 38;
+  const padT = 26;
+  const padB = 46;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
@@ -29,14 +31,16 @@ export const DisaggregationCostChart: React.FC<DisaggregationCostChartProps> = (
 
   const buildPath = (getter: (pt: (typeof curve)[number]) => number) =>
     curve
-      .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${xScale(pt.d0_per_cm2).toFixed(1)} ${yScale(getter(pt)).toFixed(1)}`)
+      .map(
+        (pt, idx) =>
+          `${idx === 0 ? 'M' : 'L'} ${xScale(pt.d0_per_cm2).toFixed(1)} ${yScale(getter(pt)).toFixed(1)}`
+      )
       .join(' ');
 
   const monoPath = buildPath((p) => p.monolithic_cost_usd);
   const dualPath = buildPath((p) => p.dual_chiplet_cost_usd);
   const quadPath = buildPath((p) => p.quad_chiplet_cost_usd);
 
-  // Shaded savings polygon between Monolithic and Quad Chiplet curves
   const savingsAreaPath = [
     ...curve.map(
       (pt, idx) =>
@@ -53,8 +57,10 @@ export const DisaggregationCostChart: React.FC<DisaggregationCostChartProps> = (
 
   const yTicks = [0, 0.25, 0.5, 0.75, 1.0].map((frac) => Math.round(maxY * frac));
   const activeX = xScale(activeD0);
+  const flipLeft = activeX > width - 175;
   const monoNow = wafer.comparisons.monolithic_814.total_cost_per_good_package_usd;
   const quadNow = wafer.comparisons.quad_205.total_cost_per_good_package_usd;
+  const midY = yScale((monoNow + quadNow) / 2);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -74,19 +80,12 @@ export const DisaggregationCostChart: React.FC<DisaggregationCostChartProps> = (
           const y = yScale(tick);
           return (
             <g key={tick}>
-              <line
-                x1={padL}
-                y1={y}
-                x2={width - padR}
-                y2={y}
-                stroke="#1E273B"
-                strokeWidth="1"
-              />
+              <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#1E273B" strokeWidth="1" />
               <text
                 x={padL - 8}
                 y={y + 3.5}
                 textAnchor="end"
-                fill="#647494"
+                fill="#8292B2"
                 fontSize="10"
                 fontFamily="JetBrains Mono, monospace"
               >
@@ -101,19 +100,12 @@ export const DisaggregationCostChart: React.FC<DisaggregationCostChartProps> = (
           const x = xScale(pt.d0_per_cm2);
           return (
             <g key={pt.d0_per_cm2}>
-              <line
-                x1={x}
-                y1={padT}
-                x2={x}
-                y2={padT + plotH}
-                stroke="#161E30"
-                strokeWidth="1"
-              />
+              <line x1={x} y1={padT} x2={x} y2={padT + plotH} stroke="#161E30" strokeWidth="1" />
               <text
                 x={x}
-                y={height - 14}
+                y={height - 22}
                 textAnchor="middle"
-                fill="#647494"
+                fill="#8292B2"
                 fontSize="10"
                 fontFamily="JetBrains Mono, monospace"
               >
@@ -160,52 +152,54 @@ export const DisaggregationCostChart: React.FC<DisaggregationCostChartProps> = (
           strokeWidth="1.5"
         />
 
-        {/* Savings Delta Bracket Label */}
-        <text
-          x={Math.min(width - 130, activeX + 8)}
-          y={yScale((monoNow + quadNow) / 2)}
-          fill="#10B981"
-          fontSize="10.5"
-          fontWeight="700"
-          fontFamily="JetBrains Mono, monospace"
-        >
-          -{wafer.quad_disaggregation_savings_pct.toFixed(1)}% PKG COST
-        </text>
+        {/* Savings Delta Badge with high-contrast pill background */}
+        <g>
+          <rect
+            x={flipLeft ? activeX - 134 : activeX + 8}
+            y={Math.max(padT + 4, Math.min(padT + plotH - 22, midY - 10))}
+            width="126"
+            height="18"
+            rx="2"
+            fill="#07090F"
+            fillOpacity="0.88"
+            stroke="#10B981"
+            strokeWidth="0.8"
+          />
+          <text
+            x={flipLeft ? activeX - 71 : activeX + 71}
+            y={Math.max(padT + 16, Math.min(padT + plotH - 10, midY + 2.5))}
+            textAnchor="middle"
+            fill="#10B981"
+            fontSize="9.5"
+            fontWeight="700"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            -{wafer.quad_disaggregation_savings_pct.toFixed(1)}% PKG COST
+          </text>
+        </g>
 
         {/* Axis Titles */}
+        <text x={padL} y={15} fill="#9AA7C2" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
+          {t.chartPkgCost}
+        </text>
         <text
           x={padL + plotW / 2}
-          y={height - 2}
+          y={height - 6}
           textAnchor="middle"
           fill="#9AA7C2"
           fontSize="9.5"
           fontFamily="JetBrains Mono, monospace"
         >
-          DEFECT DENSITY D0 (DEFECTS / CM2)
+          {t.chartD0Axis}
         </text>
       </svg>
 
-      <div
-        className="mono"
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: 'space-between',
-          gap: '10px',
-          fontSize: '11px',
-          color: '#9AA7C2',
-        }}
-      >
-        <span style={{ color: '#EF4444' }}>
-          --- MONOLITHIC 814mm2: ${monoNow.toFixed(0)}/PKG
-        </span>
+      <div className="chart-legend-row mono">
+        <span style={{ color: '#EF4444' }}>--- MONO 814mm2: ${monoNow.toFixed(0)}/PKG</span>
         <span style={{ color: '#8B5CF6' }}>
-          - - 2x CHIPLETS 410mm2: $
-          {wafer.comparisons.dual_410.total_cost_per_good_package_usd.toFixed(0)}/PKG
+          - - 2x 410mm2: ${wafer.comparisons.dual_410.total_cost_per_good_package_usd.toFixed(0)}/PKG
         </span>
-        <span style={{ color: '#10B981' }}>
-          --- 4x CHIPLETS 205mm2: ${quadNow.toFixed(0)}/PKG
-        </span>
+        <span style={{ color: '#10B981' }}>--- 4x 205mm2: ${quadNow.toFixed(0)}/PKG</span>
       </div>
     </div>
   );

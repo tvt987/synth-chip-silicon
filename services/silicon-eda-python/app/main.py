@@ -9,13 +9,17 @@ from pydantic import BaseModel, Field
 from app.silicon_physics import (
     COOLING_MODES,
     DEFAULT_HBM4_POWER_PER_STACK_W,
+    PDN_ARCHITECTURES,
     PROCESS_NODES,
     TOPOLOGIES,
     UCIE_TIERS,
+    VDD_NOMINAL_V,
     CoolingModeId,
+    PdnArchitectureId,
     ProcessNodeId,
     TopologyId,
     UciePackageTierId,
+    analyze_bspdn_power_signoff,
     analyze_wafer_yield,
     build_silicon_signoff,
     calculate_ucie_interconnect,
@@ -26,9 +30,10 @@ app = FastAPI(
     title="Synth-Chip-Silicon EDA API",
     description=(
         "3nm GAA Chiplet Floorplan, 2.5D CoWoS-L Steady-State Thermal FEA, "
-        "UCIe 2.0 Interconnect, and 300mm Wafer Yield Disaggregation API."
+        "UCIe 2.0 Interconnect, 300mm Wafer Yield Disaggregation, and "
+        "BSPDN IR-Drop / Black's Equation Electromigration Sign-Off API."
     ),
-    version="1.0.0",
+    version="2.0.0",
 )
 
 app.add_middleware(
@@ -74,16 +79,27 @@ class SignoffRequest(BaseModel):
     ucie_data_rate_gt_s: float = Field(default=32.0, ge=8.0, le=32.0)
 
 
+class BspdnSignoffRequest(BaseModel):
+    node_id: ProcessNodeId = Field(default="3nm_gaa")
+    topology_id: TopologyId = Field(default="quad_205")
+    pdn_architecture: PdnArchitectureId = Field(default="bspdn_powervia")
+    compute_tdp_w: float = Field(default=700.0, ge=100.0, le=2000.0)
+    vdd_v: float = Field(default=VDD_NOMINAL_V, ge=0.55, le=1.10)
+    tj_c: float = Field(default=95.0, ge=25.0, le=150.0)
+    di_dt_burst_factor: float = Field(default=1.0, ge=0.5, le=2.0)
+
+
 @app.get("/health")
 def health() -> dict[str, object]:
     return {
         "status": "ok",
         "service": "silicon-eda-python",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "supported_nodes": list(PROCESS_NODES.keys()),
         "supported_topologies": list(TOPOLOGIES.keys()),
         "supported_cooling_modes": list(COOLING_MODES.keys()),
         "supported_ucie_tiers": list(UCIE_TIERS.keys()),
+        "supported_pdn_architectures": list(PDN_ARCHITECTURES.keys()),
     }
 
 
@@ -130,4 +146,17 @@ def signoff_endpoint(req: SignoffRequest) -> dict[str, object]:
         hbm_power_per_stack_w=req.hbm_power_per_stack_w,
         ucie_package_tier=req.ucie_package_tier,
         ucie_data_rate_gt_s=req.ucie_data_rate_gt_s,
+    )
+
+
+@app.post("/api/v1/power/bspdn-signoff")
+def bspdn_signoff_endpoint(req: BspdnSignoffRequest) -> dict[str, object]:
+    return analyze_bspdn_power_signoff(
+        node_id=req.node_id,
+        topology_id=req.topology_id,
+        pdn_architecture=req.pdn_architecture,
+        compute_tdp_w=req.compute_tdp_w,
+        vdd_v=req.vdd_v,
+        tj_c=req.tj_c,
+        di_dt_burst_factor=req.di_dt_burst_factor,
     )

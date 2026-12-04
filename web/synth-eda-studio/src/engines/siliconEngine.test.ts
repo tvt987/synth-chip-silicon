@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BLACKS_CURRENT_EXPONENT_N,
+  BLACKS_PREFACTOR_A_YRS,
+  BOLTZMANN_EV_PER_K,
   EFFECTIVE_WAFER_RADIUS_MM,
+  EM_MTTF_TARGET_YEARS,
   HBM4_REFRESH_LIMIT_C,
+  IR_DROP_TIMING_LIMIT_PCT,
   TJ_THROTTLE_LIMIT_C,
   TOPOLOGIES,
+  VDD_NOMINAL_V,
+  analyzeBspdnPowerSignoff,
   analyzeWaferYield,
+  arrheniusAccelerationFactor,
+  blacksEquationMttfYears,
   buildSiliconSignoff,
   calculateUcieInterconnect,
   computeExactWaferDies,
@@ -16,6 +25,7 @@ import {
   temperatureToHex,
   temperatureToRgb,
 } from './siliconEngine';
+import { TRANSLATIONS } from '../i18n/translations';
 
 describe('Wafer Yield, DPW Stepping & Disaggregation Economics', () => {
   it('keeps Negative Binomial yield strictly bounded in (0, 1] with exact D0=0 boundary', () => {
@@ -304,5 +314,204 @@ describe('UCIe 2.0 Interconnect, DEF 5.8 Floorplan & Sign-Off', () => {
   it('computes 8x HBM4 aggregate bandwidth (131.07 Tbps) cleanly', () => {
     const ucie = calculateUcieInterconnect('quad_205', 'advanced_cowos_l', 32);
     expect(ucie.hbm4_aggregate_bw_tbps).toBeCloseTo(131.07, 1);
+  });
+});
+
+describe('v2.0 BSPDN vs FSPDN IR-Drop, Black Equation EM Sign-Off & Bilingual Parity', () => {
+  it('evaluates Black Equation MTTF exactly matching closed-form A * J^-n * exp(Ea / kT)', () => {
+    const jVal = 1.2;
+    const tjC = 95.0;
+    const eaEv = 0.85;
+    const expected =
+      BLACKS_PREFACTOR_A_YRS *
+      Math.pow(jVal, -BLACKS_CURRENT_EXPONENT_N) *
+      Math.exp(eaEv / (BOLTZMANN_EV_PER_K * (tjC + 273.15)));
+    expect(blacksEquationMttfYears(jVal, tjC, eaEv)).toBeCloseTo(expected, 10);
+  });
+
+  it('matches Python backend exact BSPDN/FSPDN IR-drop and EM MTTF values (1:1 parity)', () => {
+    const fspdn700 = analyzeBspdnPowerSignoff(
+      '3nm_gaa',
+      'quad_205',
+      'fspdn_frontside',
+      700.0,
+      0.75,
+      98.0,
+      1.0
+    );
+    expect(fspdn700.selected.total_ir_drop_mv).toBeCloseTo(41.07, 2);
+    expect(fspdn700.selected.total_ir_drop_pct).toBeCloseTo(5.48, 2);
+    expect(fspdn700.selected.em_mttf_years).toBeCloseTo(6.33, 2);
+    expect(fspdn700.bspdn_powervia_ir_reduction_pct).toBeCloseTo(64.77, 2);
+
+    const pv1200 = analyzeBspdnPowerSignoff(
+      '3nm_gaa',
+      'quad_205',
+      'bspdn_powervia',
+      1200.0,
+      0.75,
+      94.88,
+      1.0
+    );
+    expect(pv1200.selected.total_ir_drop_mv).toBeCloseTo(24.8, 2);
+    expect(pv1200.selected.total_ir_drop_pct).toBeCloseTo(3.31, 2);
+    expect(pv1200.selected.em_mttf_years).toBeCloseTo(16.79, 2);
+    expect(pv1200.comparisons.bspdn_tsmc_spr.em_mttf_years).toBeCloseTo(28.02, 2);
+  });
+
+  it('enforces Arrhenius exponential temperature acceleration and exact AF identity', () => {
+    const temps = [55, 75, 85, 95, 105, 125];
+    const mttfs = temps.map((t) => blacksEquationMttfYears(1.0, t, 0.85));
+    const afs = temps.map((t) => arrheniusAccelerationFactor(t, 85.0, 0.85));
+    for (let i = 0; i < temps.length - 1; i++) {
+      expect(mttfs[i]).toBeGreaterThan(mttfs[i + 1]);
+      expect(afs[i]).toBeLessThan(afs[i + 1]);
+    }
+    expect(arrheniusAccelerationFactor(85.0, 85.0, 0.85)).toBeCloseTo(1.0, 10);
+    const ratio = blacksEquationMttfYears(1.0, 85.0, 0.85) / blacksEquationMttfYears(1.0, 105.0, 0.85);
+    expect(ratio).toBeCloseTo(arrheniusAccelerationFactor(105.0, 85.0, 0.85), 8);
+  });
+
+  it('enforces Black current density J^-n power-law wearout scaling', () => {
+    const m05 = blacksEquationMttfYears(0.5, 95.0, 0.85);
+    const m10 = blacksEquationMttfYears(1.0, 95.0, 0.85);
+    const m20 = blacksEquationMttfYears(2.0, 95.0, 0.85);
+    expect(m05 / m10).toBeCloseTo(Math.pow(2.0, BLACKS_CURRENT_EXPONENT_N), 8);
+    expect(m10 / m20).toBeCloseTo(Math.pow(2.0, BLACKS_CURRENT_EXPONENT_N), 8);
+  });
+
+  it('maps 300W -> 1,200W compute power exactly to 400A -> 1,600A at 0.75V nominal', () => {
+    const low = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 300, VDD_NOMINAL_V);
+    const high = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 1200, VDD_NOMINAL_V);
+    expect(low.operating_point.core_current_a).toBe(400);
+    expect(high.operating_point.core_current_a).toBe(1600);
+  });
+
+  it('proves BSPDN PowerVia cuts IR-drop by ~65% and TSMC SPR cuts even deeper', () => {
+    const res = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 1000, 0.75, 95);
+    expect(res.bspdn_powervia_ir_reduction_pct).toBeGreaterThanOrEqual(62.0);
+    expect(res.bspdn_powervia_ir_reduction_pct).toBeLessThanOrEqual(67.0);
+    expect(res.comparisons.bspdn_tsmc_spr.total_ir_drop_mv).toBeLessThan(
+      res.comparisons.bspdn_powervia.total_ir_drop_mv
+    );
+    expect(res.comparisons.bspdn_powervia.total_ir_drop_mv).toBeLessThan(
+      res.comparisons.fspdn_frontside.total_ir_drop_mv
+    );
+  });
+
+  it('trips timing closure violation strictly above 5.0% VDD on FSPDN while BSPDN passes 1200W', () => {
+    const fspdn = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'fspdn_frontside', 700, 0.75, 95);
+    expect(fspdn.selected.total_ir_drop_pct).toBeGreaterThan(IR_DROP_TIMING_LIMIT_PCT);
+    expect(fspdn.selected.timing_closure_violated).toBe(true);
+    expect(fspdn.checks.ir_drop_under_5pct).toBe(false);
+
+    const bspdn = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 1200, 0.75, 92);
+    expect(bspdn.selected.total_ir_drop_pct).toBeLessThan(IR_DROP_TIMING_LIMIT_PCT);
+    expect(bspdn.selected.timing_closure_violated).toBe(false);
+    expect(bspdn.checks.ir_drop_under_5pct).toBe(true);
+    expect(bspdn.selected.pdn_verdict).toBe('POWER_SIGNOFF_PASS');
+  });
+
+  it('extends 10-year datacenter EM reliability via BSPDN over FSPDN', () => {
+    const fspdn = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'fspdn_frontside', 700, 0.75, 98);
+    const bspdn = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 700, 0.75, 98);
+    expect(fspdn.selected.em_mttf_years).toBeLessThan(EM_MTTF_TARGET_YEARS);
+    expect(fspdn.checks.em_mttf_over_10yr).toBe(false);
+    expect(bspdn.selected.em_mttf_years).toBeGreaterThan(EM_MTTF_TARGET_YEARS * 3.0);
+    expect(bspdn.checks.em_mttf_over_10yr).toBe(true);
+  });
+
+  it('transitions cleanly across all four PDN sign-off verdicts', () => {
+    expect(
+      analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 1200, 0.75, 92).selected
+        .pdn_verdict
+    ).toBe('POWER_SIGNOFF_PASS');
+    expect(
+      analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'fspdn_frontside', 800, 0.75, 60).selected
+        .pdn_verdict
+    ).toBe('IR_DROP_TIMING_FAIL');
+    expect(
+      analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 1200, 0.75, 125).selected
+        .pdn_verdict
+    ).toBe('EM_RELIABILITY_FAIL');
+    expect(
+      analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'fspdn_frontside', 1200, 0.75, 105).selected
+        .pdn_verdict
+    ).toBe('CRITICAL_PDN_FAIL');
+  });
+
+  it('scales BEOL IR-drop and current density monotonically from 5nm -> 3nm -> 2nm', () => {
+    const n5 = analyzeBspdnPowerSignoff('5nm_finfet', 'quad_205', 'fspdn_frontside', 700);
+    const n3 = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'fspdn_frontside', 700);
+    const n2 = analyzeBspdnPowerSignoff('2nm_gaa', 'quad_205', 'fspdn_frontside', 700);
+    expect(n5.selected.total_ir_drop_mv).toBeLessThan(n3.selected.total_ir_drop_mv);
+    expect(n3.selected.total_ir_drop_mv).toBeLessThan(n2.selected.total_ir_drop_mv);
+    expect(n5.selected.em_mttf_years).toBeGreaterThan(n3.selected.em_mttf_years);
+    expect(n3.selected.em_mttf_years).toBeGreaterThan(n2.selected.em_mttf_years);
+  });
+
+  it('scales dynamic IR-drop with di/dt burst while keeping static IR-drop invariant', () => {
+    const low = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 900, 0.75, 95, 0.7);
+    const high = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 900, 0.75, 95, 1.6);
+    expect(low.selected.static_ir_drop_mv).toBe(high.selected.static_ir_drop_mv);
+    expect(high.selected.dynamic_ir_drop_mv).toBeGreaterThan(low.selected.dynamic_ir_drop_mv * 2.0);
+  });
+
+  it('amplifies % VDD IR-drop quadratically as supply voltage VDD decreases', () => {
+    const lowV = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'fspdn_frontside', 700, 0.65);
+    const highV = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'fspdn_frontside', 700, 0.85);
+    const ratio = lowV.selected.total_ir_drop_pct / highV.selected.total_ir_drop_pct;
+    expect(ratio).toBeCloseTo(Math.pow(0.85 / 0.65, 2), 1);
+  });
+
+  it('produces monotonic 10-point current sweep (400A..1600A) and 16-point Tj MTTF sweep (55C..130C)', () => {
+    const res = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 700, 0.75, 95);
+    expect(res.current_sweep_curve).toHaveLength(10);
+    expect(res.current_sweep_curve[0].current_a).toBe(400);
+    expect(res.current_sweep_curve[9].current_a).toBe(1600);
+    for (let i = 0; i < res.current_sweep_curve.length - 1; i++) {
+      expect(res.current_sweep_curve[i].fspdn_ir_drop_pct).toBeLessThan(
+        res.current_sweep_curve[i + 1].fspdn_ir_drop_pct
+      );
+    }
+
+    expect(res.temperature_mttf_curve).toHaveLength(16);
+    expect(res.temperature_mttf_curve[0].tj_c).toBe(55);
+    expect(res.temperature_mttf_curve[15].tj_c).toBe(130);
+    for (let i = 0; i < res.temperature_mttf_curve.length - 1; i++) {
+      expect(res.temperature_mttf_curve[i].bspdn_powervia_mttf_years).toBeGreaterThan(
+        res.temperature_mttf_curve[i + 1].bspdn_powervia_mttf_years
+      );
+    }
+  });
+
+  it('emits valid Liberty/SDC 2.1 power sign-off constraints', () => {
+    const res = analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 1000, 0.75, 92);
+    expect(res.liberty_sdc_signoff.format).toBe('LIBERTY_OCV_SDC_2.1');
+    expect(res.liberty_sdc_signoff.sdc_constraints).toContain('set sdc_version 2.1');
+    expect(res.liberty_sdc_signoff.sdc_constraints).toContain('set_voltage');
+    expect(res.liberty_sdc_signoff.sdc_constraints).toContain('set_timing_derate -late -cell_delay');
+    expect(res.liberty_sdc_signoff.sdc_constraints).toContain('BSPDN_POWERVIA');
+  });
+
+  it('rejects out-of-bounds BSPDN and Black Equation inputs', () => {
+    expect(() => blacksEquationMttfYears(0.0, 95.0)).toThrow();
+    expect(() => blacksEquationMttfYears(1.0, -300.0)).toThrow();
+    expect(() => analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 700, 0.3)).toThrow();
+    expect(() => analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 700, 0.75, 200)).toThrow();
+    expect(() =>
+      analyzeBspdnPowerSignoff('3nm_gaa', 'quad_205', 'bspdn_powervia', 700, 0.75, 95, 3.0)
+    ).toThrow();
+  });
+
+  it('maintains complete EN / VI bilingual translation key parity with zero empty strings', () => {
+    const enKeys = Object.keys(TRANSLATIONS.en).sort();
+    const viKeys = Object.keys(TRANSLATIONS.vi).sort();
+    expect(viKeys).toEqual(enKeys);
+    for (const k of enKeys) {
+      const key = k as keyof typeof TRANSLATIONS.en;
+      expect(TRANSLATIONS.en[key].trim().length).toBeGreaterThan(0);
+      expect(TRANSLATIONS.vi[key].trim().length).toBeGreaterThan(0);
+    }
   });
 });

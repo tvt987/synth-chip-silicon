@@ -9,11 +9,20 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.silicon_physics import (
+    BLACKS_CURRENT_EXPONENT_N,
+    BLACKS_PREFACTOR_A_YRS,
+    BOLTZMANN_EV_PER_K,
     EFFECTIVE_WAFER_RADIUS_MM,
+    EM_MTTF_TARGET_YEARS,
     HBM4_REFRESH_LIMIT_C,
+    IR_DROP_TIMING_LIMIT_PCT,
     TJ_THROTTLE_LIMIT_C,
     TOPOLOGIES,
+    VDD_NOMINAL_V,
+    analyze_bspdn_power_signoff,
     analyze_wafer_yield,
+    arrhenius_acceleration_factor,
+    blacks_equation_mttf_years,
     build_silicon_signoff,
     calculate_ucie_interconnect,
     compute_exact_wafer_dies,
@@ -414,3 +423,261 @@ def test_invalid_domain_inputs_raise_value_error() -> None:
         solve_thermal_grid(compute_tdp_w=50.0)
     with pytest.raises(ValueError):
         calculate_ucie_interconnect(data_rate_gt_s=64.0)
+
+
+# ---------------------------------------------------------------------------
+# 5. v2.0 BSPDN vs FSPDN IR-Drop & Black's Equation Electromigration Tests
+# ---------------------------------------------------------------------------
+
+
+def test_blacks_equation_exact_closed_form_formula() -> None:
+    j_val = 1.2
+    tj_c = 95.0
+    ea_ev = 0.85
+    expected = (
+        BLACKS_PREFACTOR_A_YRS
+        * (j_val ** (-BLACKS_CURRENT_EXPONENT_N))
+        * math.exp(ea_ev / (BOLTZMANN_EV_PER_K * (tj_c + 273.15)))
+    )
+    actual = blacks_equation_mttf_years(j_val, tj_c, ea_ev)
+    assert math.isclose(actual, expected, rel_tol=1e-12)
+
+
+def test_blacks_equation_arrhenius_temperature_acceleration_monotonicity() -> None:
+    temps = [55.0, 75.0, 85.0, 95.0, 105.0, 125.0]
+    mttfs = [blacks_equation_mttf_years(1.0, t, 0.85) for t in temps]
+    afs = [arrhenius_acceleration_factor(t, 85.0, 0.85) for t in temps]
+
+    for i in range(len(temps) - 1):
+        assert mttfs[i] > mttfs[i + 1]
+        assert afs[i] < afs[i + 1]
+
+    # Exact unity at reference temperature 85 C and inverse scaling with MTTF
+    assert math.isclose(arrhenius_acceleration_factor(85.0, 85.0, 0.85), 1.0, rel_tol=1e-12)
+    mttf_85 = blacks_equation_mttf_years(1.0, 85.0, 0.85)
+    mttf_105 = blacks_equation_mttf_years(1.0, 105.0, 0.85)
+    af_105 = arrhenius_acceleration_factor(105.0, 85.0, 0.85)
+    assert math.isclose(mttf_85 / mttf_105, af_105, rel_tol=1e-10)
+    assert af_105 > 4.0
+
+
+def test_blacks_equation_current_density_power_law_decay() -> None:
+    mttf_05 = blacks_equation_mttf_years(0.5, 95.0, 0.85)
+    mttf_10 = blacks_equation_mttf_years(1.0, 95.0, 0.85)
+    mttf_20 = blacks_equation_mttf_years(2.0, 95.0, 0.85)
+    assert mttf_05 > mttf_10 > mttf_20
+    assert math.isclose(mttf_05 / mttf_10, 2.0 ** BLACKS_CURRENT_EXPONENT_N, rel_tol=1e-10)
+    assert math.isclose(mttf_10 / mttf_20, 2.0 ** BLACKS_CURRENT_EXPONENT_N, rel_tol=1e-10)
+
+
+def test_core_current_identity_400a_to_1600a_at_0v75() -> None:
+    low = analyze_bspdn_power_signoff(compute_tdp_w=300.0, vdd_v=VDD_NOMINAL_V)
+    high = analyze_bspdn_power_signoff(compute_tdp_w=1200.0, vdd_v=VDD_NOMINAL_V)
+    assert low["operating_point"]["core_current_a"] == 400.0
+    assert high["operating_point"]["core_current_a"] == 1600.0
+
+
+def test_bspdn_powervia_cuts_ir_drop_approx_65_pct_vs_fspdn() -> None:
+    res = analyze_bspdn_power_signoff(
+        node_id="3nm_gaa",
+        topology_id="quad_205",
+        pdn_architecture="bspdn_powervia",
+        compute_tdp_w=1000.0,
+        vdd_v=0.75,
+        tj_c=95.0,
+    )
+    red_pct = float(res["bspdn_powervia_ir_reduction_pct"])
+    assert 62.0 <= red_pct <= 67.0
+    fspdn_ir = float(res["comparisons"]["fspdn_frontside"]["total_ir_drop_mv"])
+    pv_ir = float(res["comparisons"]["bspdn_powervia"]["total_ir_drop_mv"])
+    spr_ir = float(res["comparisons"]["bspdn_tsmc_spr"]["total_ir_drop_mv"])
+    assert spr_ir < pv_ir < fspdn_ir
+
+
+def test_timing_closure_5pct_violation_trips_fspdn_while_bspdn_clears_1200w() -> None:
+    fspdn_700 = analyze_bspdn_power_signoff(
+        pdn_architecture="fspdn_frontside", compute_tdp_w=700.0, vdd_v=0.75, tj_c=95.0
+    )
+    assert fspdn_700["selected"]["total_ir_drop_pct"] > IR_DROP_TIMING_LIMIT_PCT
+    assert fspdn_700["selected"]["timing_closure_violated"] is True
+    assert fspdn_700["checks"]["ir_drop_under_5pct"] is False
+
+    pv_1200 = analyze_bspdn_power_signoff(
+        pdn_architecture="bspdn_powervia", compute_tdp_w=1200.0, vdd_v=0.75, tj_c=92.0
+    )
+    assert pv_1200["selected"]["total_ir_drop_pct"] < IR_DROP_TIMING_LIMIT_PCT
+    assert pv_1200["selected"]["timing_closure_violated"] is False
+    assert pv_1200["checks"]["ir_drop_under_5pct"] is True
+    assert pv_1200["selected"]["pdn_verdict"] == "POWER_SIGNOFF_PASS"
+
+
+def test_bspdn_extends_10yr_datacenter_em_reliability_over_fspdn() -> None:
+    fspdn = analyze_bspdn_power_signoff(
+        pdn_architecture="fspdn_frontside", compute_tdp_w=700.0, vdd_v=0.75, tj_c=98.0
+    )
+    bspdn = analyze_bspdn_power_signoff(
+        pdn_architecture="bspdn_powervia", compute_tdp_w=700.0, vdd_v=0.75, tj_c=98.0
+    )
+    spr = analyze_bspdn_power_signoff(
+        pdn_architecture="bspdn_tsmc_spr", compute_tdp_w=700.0, vdd_v=0.75, tj_c=98.0
+    )
+    assert fspdn["selected"]["em_mttf_years"] < EM_MTTF_TARGET_YEARS
+    assert fspdn["selected"]["em_10yr_passed"] is False
+    assert bspdn["selected"]["em_mttf_years"] > EM_MTTF_TARGET_YEARS * 3.0
+    assert bspdn["selected"]["em_10yr_passed"] is True
+    assert spr["selected"]["em_mttf_years"] > bspdn["selected"]["em_mttf_years"]
+
+
+def test_pdn_verdict_transitions_all_four_states() -> None:
+    # 1. Clean Pass: 1200W PowerVia @ 92C
+    r_pass = analyze_bspdn_power_signoff(
+        pdn_architecture="bspdn_powervia", compute_tdp_w=1200.0, vdd_v=0.75, tj_c=92.0
+    )
+    assert r_pass["selected"]["pdn_verdict"] == "POWER_SIGNOFF_PASS"
+
+    # 2. IR-Drop Timing Fail only (cool Tj=60C so EM passes, high current FSPDN fails IR>5%)
+    r_ir_only = analyze_bspdn_power_signoff(
+        pdn_architecture="fspdn_frontside", compute_tdp_w=800.0, vdd_v=0.75, tj_c=60.0
+    )
+    assert r_ir_only["selected"]["timing_closure_violated"] is True
+    assert r_ir_only["selected"]["em_10yr_passed"] is True
+    assert r_ir_only["selected"]["pdn_verdict"] == "IR_DROP_TIMING_FAIL"
+
+    # 3. EM Reliability Fail only (low IR-drop PowerVia at extreme Tj=125C & 1200W)
+    r_em_only = analyze_bspdn_power_signoff(
+        pdn_architecture="bspdn_powervia", compute_tdp_w=1200.0, vdd_v=0.75, tj_c=125.0
+    )
+    assert r_em_only["selected"]["timing_closure_violated"] is False
+    assert r_em_only["selected"]["em_10yr_passed"] is False
+    assert r_em_only["selected"]["pdn_verdict"] == "EM_RELIABILITY_FAIL"
+
+    # 4. Critical PDN Fail (both IR>5% and EM<10yr: FSPDN at 1200W, 105C)
+    r_crit = analyze_bspdn_power_signoff(
+        pdn_architecture="fspdn_frontside", compute_tdp_w=1200.0, vdd_v=0.75, tj_c=105.0
+    )
+    assert r_crit["selected"]["pdn_verdict"] == "CRITICAL_PDN_FAIL"
+
+
+def test_process_node_beol_pitch_scaling_worsens_fspdn_at_2nm() -> None:
+    n5 = analyze_bspdn_power_signoff(node_id="5nm_finfet", pdn_architecture="fspdn_frontside", compute_tdp_w=700.0)
+    n3 = analyze_bspdn_power_signoff(node_id="3nm_gaa", pdn_architecture="fspdn_frontside", compute_tdp_w=700.0)
+    n2 = analyze_bspdn_power_signoff(node_id="2nm_gaa", pdn_architecture="fspdn_frontside", compute_tdp_w=700.0)
+
+    assert n5["selected"]["total_ir_drop_mv"] < n3["selected"]["total_ir_drop_mv"] < n2["selected"]["total_ir_drop_mv"]
+    assert n5["selected"]["m1_m2_current_density_ma_cm2"] < n3["selected"]["m1_m2_current_density_ma_cm2"] < n2["selected"]["m1_m2_current_density_ma_cm2"]
+    assert n5["selected"]["em_mttf_years"] > n3["selected"]["em_mttf_years"] > n2["selected"]["em_mttf_years"]
+
+
+def test_dynamic_di_dt_burst_scales_dynamic_ir_without_changing_static_ir() -> None:
+    steady = analyze_bspdn_power_signoff(pdn_architecture="bspdn_powervia", compute_tdp_w=900.0, di_dt_burst_factor=0.7)
+    burst = analyze_bspdn_power_signoff(pdn_architecture="bspdn_powervia", compute_tdp_w=900.0, di_dt_burst_factor=1.6)
+
+    assert steady["selected"]["static_ir_drop_mv"] == burst["selected"]["static_ir_drop_mv"]
+    assert burst["selected"]["dynamic_ir_drop_mv"] > steady["selected"]["dynamic_ir_drop_mv"] * 2.0
+    assert burst["selected"]["total_ir_drop_mv"] > steady["selected"]["total_ir_drop_mv"]
+
+
+def test_lower_vdd_amplifies_ir_drop_percentage_quadratically() -> None:
+    low_v = analyze_bspdn_power_signoff(pdn_architecture="fspdn_frontside", compute_tdp_w=700.0, vdd_v=0.65)
+    nom_v = analyze_bspdn_power_signoff(pdn_architecture="fspdn_frontside", compute_tdp_w=700.0, vdd_v=0.75)
+    high_v = analyze_bspdn_power_signoff(pdn_architecture="fspdn_frontside", compute_tdp_w=700.0, vdd_v=0.85)
+
+    assert low_v["selected"]["total_ir_drop_pct"] > nom_v["selected"]["total_ir_drop_pct"] > high_v["selected"]["total_ir_drop_pct"]
+    # For fixed power P and R_pdn: %IR = (P * R) / V^2 -> ratio equals (0.85 / 0.65)^2
+    ratio_actual = low_v["selected"]["total_ir_drop_pct"] / high_v["selected"]["total_ir_drop_pct"]
+    ratio_expected = (0.85 / 0.65) ** 2
+    assert math.isclose(ratio_actual, ratio_expected, rel_tol=0.01)
+
+
+def test_bspdn_current_and_temperature_sweep_curves_integrity() -> None:
+    res = analyze_bspdn_power_signoff(compute_tdp_w=700.0, vdd_v=0.75, tj_c=95.0)
+    c_curve = res["current_sweep_curve"]
+    t_curve = res["temperature_mttf_curve"]
+
+    assert len(c_curve) == 10
+    assert c_curve[0]["current_a"] == 400.0
+    assert c_curve[-1]["current_a"] == 1600.0
+    for i in range(len(c_curve) - 1):
+        assert c_curve[i]["fspdn_ir_drop_pct"] < c_curve[i + 1]["fspdn_ir_drop_pct"]
+        assert c_curve[i]["bspdn_powervia_ir_drop_pct"] < c_curve[i + 1]["bspdn_powervia_ir_drop_pct"]
+
+    assert len(t_curve) == 16
+    assert t_curve[0]["tj_c"] == 55.0
+    assert t_curve[-1]["tj_c"] == 130.0
+    for i in range(len(t_curve) - 1):
+        assert t_curve[i]["fspdn_mttf_years"] > t_curve[i + 1]["fspdn_mttf_years"]
+        assert t_curve[i]["bspdn_powervia_mttf_years"] > t_curve[i + 1]["bspdn_powervia_mttf_years"]
+
+
+def test_liberty_sdc_signoff_artifact_directives() -> None:
+    res = analyze_bspdn_power_signoff(
+        node_id="3nm_gaa", topology_id="quad_205", pdn_architecture="bspdn_powervia", compute_tdp_w=1000.0, tj_c=92.0
+    )
+    lib_sdc = res["liberty_sdc_signoff"]
+    assert lib_sdc["format"] == "LIBERTY_OCV_SDC_2.1"
+    sdc_txt = lib_sdc["sdc_constraints"]
+    assert "set sdc_version 2.1" in sdc_txt
+    assert "set_operating_conditions" in sdc_txt
+    assert "set_voltage" in sdc_txt
+    assert "set_timing_derate -late -cell_delay" in sdc_txt
+    assert "set_clock_uncertainty -setup" in sdc_txt
+    assert "BSPDN_POWERVIA" in sdc_txt
+
+
+def test_api_bspdn_signoff_endpoint_and_v2_health() -> None:
+    health = client.get("/health").json()
+    assert health["version"] == "2.0.0"
+    assert "bspdn_powervia" in health["supported_pdn_architectures"]
+    assert "bspdn_tsmc_spr" in health["supported_pdn_architectures"]
+
+    resp = client.post(
+        "/api/v1/power/bspdn-signoff",
+        json={
+            "node_id": "3nm_gaa",
+            "topology_id": "quad_205",
+            "pdn_architecture": "bspdn_powervia",
+            "compute_tdp_w": 1200.0,
+            "vdd_v": 0.75,
+            "tj_c": 94.0,
+            "di_dt_burst_factor": 1.15,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["operating_point"]["core_current_a"] == 1600.0
+    assert data["checks"]["ir_drop_under_5pct"] is True
+    assert data["checks"]["em_mttf_over_10yr"] is True
+    assert data["selected"]["pdn_verdict"] == "POWER_SIGNOFF_PASS"
+
+
+def test_api_bspdn_signoff_validation_rejects_bad_inputs() -> None:
+    bad_vdd = client.post(
+        "/api/v1/power/bspdn-signoff",
+        json={"pdn_architecture": "bspdn_powervia", "vdd_v": 0.25},
+    )
+    assert bad_vdd.status_code == 422
+
+    bad_pdn = client.post(
+        "/api/v1/power/bspdn-signoff",
+        json={"pdn_architecture": "nonexistent_pdn"},
+    )
+    assert bad_pdn.status_code == 422
+
+    bad_tj = client.post(
+        "/api/v1/power/bspdn-signoff",
+        json={"pdn_architecture": "bspdn_powervia", "tj_c": 220.0},
+    )
+    assert bad_tj.status_code == 422
+
+
+def test_bspdn_domain_guards_raise_value_error() -> None:
+    with pytest.raises(ValueError):
+        blacks_equation_mttf_years(0.0, 95.0)
+    with pytest.raises(ValueError):
+        blacks_equation_mttf_years(1.0, -300.0)
+    with pytest.raises(ValueError):
+        analyze_bspdn_power_signoff(vdd_v=0.30)
+    with pytest.raises(ValueError):
+        analyze_bspdn_power_signoff(tj_c=200.0)
+    with pytest.raises(ValueError):
+        analyze_bspdn_power_signoff(di_dt_burst_factor=3.0)

@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
   title: Synth-Chip-Silicon EDA API
-  version: 1.0.0
+  version: 2.0.0
   description: >-
     Deterministic semiconductor packaging, 2.5D CoWoS-L steady-state thermal diffusion FEA
     (16x16 Gauss-Seidel SOR), 300mm circular wafer Die-Per-Wafer (DPW) and Negative Binomial /
-    Murphy yield FinOps, UCIe 2.0 die-to-die interconnect calculator, and DEF 5.8 floorplan exporter.
+    Murphy yield FinOps, UCIe 2.0 die-to-die interconnect calculator, DEF 5.8 floorplan exporter,
+    and BSPDN vs FSPDN IR-Drop & Black's Equation Electromigration (EM) power integrity sign-off.
   contact:
     name: Truong Van Tinh
     url: https://github.com/tvt987/synth-chip-silicon
@@ -33,7 +34,7 @@ paths:
                     example: silicon-eda-python
                   version:
                     type: string
-                    example: 1.0.0
+                    example: 2.0.0
                   supported_nodes:
                     type: array
                     items:
@@ -47,6 +48,10 @@ paths:
                     items:
                       type: string
                   supported_ucie_tiers:
+                    type: array
+                    items:
+                      type: string
+                  supported_pdn_architectures:
                     type: array
                     items:
                       type: string
@@ -126,8 +131,33 @@ paths:
                 type: object
         "422":
           description: Validation error
+  /api/v1/power/bspdn-signoff:
+    post:
+      summary: Evaluate FSPDN vs BSPDN (PowerVia / TSMC SPR) IR-Drop & Black's Equation EM Sign-Off
+      operationId: analyzeBspdnPowerSignoff
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BspdnSignoffRequest"
+      responses:
+        "200":
+          description: Static & dynamic IR-drop, M1/M2 current density J, Black's Equation MTTF curves, and Liberty/SDC sign-off
+          content:
+            application/json:
+              schema:
+                type: object
+        "422":
+          description: Validation error
 components:
   schemas:
+    PdnArchitectureId:
+      type: string
+      enum:
+        - fspdn_frontside
+        - bspdn_powervia
+        - bspdn_tsmc_spr
     ProcessNodeId:
       type: string
       enum:
@@ -254,3 +284,35 @@ components:
           minimum: 8.0
           maximum: 32.0
           default: 32.0
+    BspdnSignoffRequest:
+      type: object
+      properties:
+        node_id:
+          $ref: "#/components/schemas/ProcessNodeId"
+          default: 3nm_gaa
+        topology_id:
+          $ref: "#/components/schemas/TopologyId"
+          default: quad_205
+        pdn_architecture:
+          $ref: "#/components/schemas/PdnArchitectureId"
+          default: bspdn_powervia
+        compute_tdp_w:
+          type: number
+          minimum: 100.0
+          maximum: 2000.0
+          default: 700.0
+        vdd_v:
+          type: number
+          minimum: 0.55
+          maximum: 1.10
+          default: 0.75
+        tj_c:
+          type: number
+          minimum: 25.0
+          maximum: 150.0
+          default: 95.0
+        di_dt_burst_factor:
+          type: number
+          minimum: 0.5
+          maximum: 2.0
+          default: 1.0

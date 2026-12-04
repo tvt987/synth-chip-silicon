@@ -7,6 +7,7 @@ import {
   type TopologyId,
   temperatureToRgb,
 } from '../engines/siliconEngine';
+import type { EdaTranslations } from '../i18n/translations';
 
 export type CameraPresetId = 'isometric' | 'die_top' | 'interposer_side';
 
@@ -14,6 +15,7 @@ interface CowosPackage3DProps {
   thermal: ThermalGridResult;
   topologyId: TopologyId;
   onSelectTopology: (topo: TopologyId) => void;
+  t: EdaTranslations;
 }
 
 const CAMERA_PRESETS: Record<
@@ -95,6 +97,7 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
   thermal,
   topologyId,
   onSelectTopology,
+  t,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [cameraPreset, setCameraPreset] = useState<CameraPresetId>('isometric');
@@ -326,18 +329,18 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
     scene.add(pillarsGroup);
     pillarsGroupRef.current = pillarsGroup;
 
-    const pillarGeo = new THREE.BoxGeometry(0.74, 1.0, 0.74);
+    const pillarGeo = new THREE.BoxGeometry(0.46, 1.0, 0.46);
     const pillarRefs: PillarRef[] = [];
     for (let r = 0; r < THERMAL_GRID_SIZE; r++) {
       for (let c = 0; c < THERMAL_GRID_SIZE; c++) {
         const mat = new THREE.MeshStandardMaterial({
           color: 0x06b6d4,
           emissive: 0x06b6d4,
-          emissiveIntensity: 0.65,
+          emissiveIntensity: 0.42,
           transparent: true,
-          opacity: 0.52,
-          roughness: 0.2,
-          metalness: 0.1,
+          opacity: 0.44,
+          roughness: 0.25,
+          metalness: 0.15,
         });
         const mesh = new THREE.Mesh(pillarGeo, mat);
         const x = (c - 7.5) * 0.9;
@@ -575,10 +578,12 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
       currentOrbit.targetY += (targetOrbitRef.current.targetY - currentOrbit.targetY) * lerpFactor;
 
       const sinPhi = Math.sin(currentOrbit.phi);
+      const aspectScale = camera.aspect < 1.15 ? 1.18 / Math.max(0.68, camera.aspect) : 1.0;
+      const effectiveRadius = currentOrbit.radius * aspectScale;
       camera.position.set(
-        currentOrbit.radius * sinPhi * Math.sin(currentOrbit.theta),
-        currentOrbit.radius * Math.cos(currentOrbit.phi) + currentOrbit.targetY,
-        currentOrbit.radius * sinPhi * Math.cos(currentOrbit.theta)
+        effectiveRadius * sinPhi * Math.sin(currentOrbit.theta),
+        effectiveRadius * Math.cos(currentOrbit.phi) + currentOrbit.targetY,
+        effectiveRadius * sinPhi * Math.cos(currentOrbit.theta)
       );
       camera.lookAt(0, currentOrbit.targetY, 0);
 
@@ -595,9 +600,14 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
         for (const p of pillarRefsRef.current) {
           const tempC = grid[p.r][p.c];
           const zone = zones[p.r][p.c];
-          const baseY = zone === 'HBM4' ? 1.05 : zone === 'COMPUTE' ? 0.64 : 0.16;
-          const rawH = Math.max(0.08, (tempC - 28.0) / 36.0);
-          const targetH = Math.min(4.4, rawH);
+          if (zone === 'SUBSTRATE') {
+            p.mesh.visible = false;
+            continue;
+          }
+          p.mesh.visible = true;
+          const baseY = zone === 'HBM4' ? 1.04 : zone === 'COMPUTE' ? 0.64 : 0.16;
+          const rawH = Math.max(0.08, (tempC - 30.0) / 46.0);
+          const targetH = Math.min(2.75, rawH);
 
           p.mesh.scale.y += (targetH - p.mesh.scale.y) * Math.min(1, dt * 8.0);
           p.mesh.position.y = baseY + p.mesh.scale.y * 0.5;
@@ -606,9 +616,9 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
           p.material.color.setRGB(cr, cg, cb);
           p.material.emissive.setRGB(cr, cg, cb);
           const hotPulse =
-            tempC > 105 ? 0.85 + 0.25 * Math.sin(elapsed * 6.5 + p.r * 0.4) : 0.48;
+            tempC > 105 ? 0.62 + 0.22 * Math.sin(elapsed * 6.5 + p.r * 0.4) : 0.34;
           p.material.emissiveIntensity = hotPulse;
-          p.material.opacity = zone === 'SUBSTRATE' ? 0.24 : 0.56;
+          p.material.opacity = zone === 'INTERPOSER' ? 0.22 : 0.44;
         }
       }
 
@@ -713,7 +723,11 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
                   className={`hud-btn ${cameraPreset === preset ? 'active-cyan' : ''}`}
                   onClick={() => applyCameraPreset(preset)}
                 >
-                  {CAMERA_PRESETS[preset].label}
+                  {preset === 'isometric'
+                    ? t.hudIso
+                    : preset === 'die_top'
+                      ? t.hudTop
+                      : t.hudSide}
                 </button>
               ))}
               <button
@@ -721,14 +735,14 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
                 className={`hud-btn ${showThermalPillars ? 'active-cyan' : ''}`}
                 onClick={() => setShowThermalPillars((v) => !v)}
               >
-                {showThermalPillars ? 'FEA PILLARS: ON' : 'FEA PILLARS: OFF'}
+                {showThermalPillars ? t.hudPillarsOn : t.hudPillarsOff}
               </button>
               <button
                 type="button"
                 className={`hud-btn ${autoRotate ? 'active-cyan' : ''}`}
                 onClick={() => setAutoRotate((v) => !v)}
               >
-                {autoRotate ? 'ORBIT: AUTO' : 'ORBIT: MANUAL'}
+                {autoRotate ? t.hudOrbitAuto : t.hudOrbitManual}
               </button>
             </div>
           </div>
@@ -738,16 +752,16 @@ export const CowosPackage3D: React.FC<CowosPackage3DProps> = ({
               <span>35C</span>
               <span className="thermal-bar" />
               <span>120C+</span>
-              <span style={{ color: '#647494' }}>|</span>
-              <span>DRAG TO ORBIT / SCROLL ZOOM</span>
+              <span style={{ color: '#8292B2' }}>|</span>
+              <span>{t.hudDragZoom}</span>
             </div>
 
             <div className="thermal-legend">
-              <span className="text-euv">COMPUTE SILICON</span>
+              <span className="text-euv">{t.hudComputeSilicon}</span>
               <span>/</span>
-              <span className="text-copper">UCIE 2.0 LSI BRIDGES</span>
+              <span className="text-copper">{t.hudUcieBridges}</span>
               <span>/</span>
-              <span className="text-cyan">8x HBM4 16-HI</span>
+              <span className="text-cyan">{t.hudHbmStacks}</span>
             </div>
           </div>
         </>

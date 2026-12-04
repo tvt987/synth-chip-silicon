@@ -16,6 +16,7 @@ ProcessNodeId = Literal["5nm_finfet", "3nm_gaa", "2nm_gaa"]
 TopologyId = Literal["monolithic_814", "dual_410", "quad_205"]
 CoolingModeId = Literal["air_heatsink", "liquid_coldplate", "two_phase_immersion"]
 UciePackageTierId = Literal["standard_2d", "advanced_cowos_l", "hybrid_3d_soic"]
+PdnArchitectureId = Literal["fspdn_frontside", "bspdn_powervia", "bspdn_tsmc_spr"]
 CellZone = Literal["COMPUTE", "HBM4", "UCIE_BRIDGE", "INTERPOSER", "SUBSTRATE"]
 
 WAFER_DIAMETER_MM = 300.0
@@ -31,6 +32,15 @@ TJ_THROTTLE_LIMIT_C = 105.0
 HBM4_REFRESH_LIMIT_C = 85.0
 HBM4_STACK_COUNT = 8
 DEFAULT_HBM4_POWER_PER_STACK_W = 35.0
+
+VDD_NOMINAL_V = 0.75
+IR_DROP_TIMING_LIMIT_PCT = 5.0
+EM_MTTF_TARGET_YEARS = 10.0
+EM_CURRENT_DENSITY_LIMIT_MA_CM2 = 1.25
+BOLTZMANN_EV_PER_K = 8.617333262e-5
+BLACKS_CURRENT_EXPONENT_N = 1.8
+BLACKS_PREFACTOR_A_YRS = 2.4e-11
+EM_REFERENCE_TEMP_C = 85.0
 
 
 @dataclass(frozen=True)
@@ -84,6 +94,19 @@ class UcieTierSpec:
     latency_ns: float
     routing_layers: int
     max_shoreline_budget_mm: float
+
+
+@dataclass(frozen=True)
+class PdnArchitectureSpec:
+    pdn_id: PdnArchitectureId
+    label: str
+    short_label: str
+    r_static_uohm_3nm: float
+    r_dynamic_uohm_3nm: float
+    m1_m2_eff_area_cm2_3nm: float
+    activation_energy_ev: float
+    metal_routing_freed_pct: float
+    wafer_backside_cost_adder_pct: float
 
 
 PROCESS_NODES: Dict[ProcessNodeId, ProcessNodeSpec] = {
@@ -207,6 +230,55 @@ UCIE_TIERS: Dict[UciePackageTierId, UcieTierSpec] = {
         routing_layers=4,
         max_shoreline_budget_mm=92.0,
     ),
+}
+
+PDN_ARCHITECTURES: Dict[PdnArchitectureId, PdnArchitectureSpec] = {
+    "fspdn_frontside": PdnArchitectureSpec(
+        pdn_id="fspdn_frontside",
+        label="Frontside PDN (M1-M15 BEOL)",
+        short_label="FSPDN (M1-M15)",
+        r_static_uohm_3nm=28.0,
+        r_dynamic_uohm_3nm=16.0,
+        m1_m2_eff_area_cm2_3nm=8.0e-4,
+        activation_energy_ev=0.85,
+        metal_routing_freed_pct=0.0,
+        wafer_backside_cost_adder_pct=0.0,
+    ),
+    "bspdn_powervia": PdnArchitectureSpec(
+        pdn_id="bspdn_powervia",
+        label="BSPDN Intel PowerVia (Backside BM0-BM3 + nTSV)",
+        short_label="BSPDN POWERVIA",
+        r_static_uohm_3nm=9.5,
+        r_dynamic_uohm_3nm=6.0,
+        m1_m2_eff_area_cm2_3nm=2.08e-3,
+        activation_energy_ev=0.85,
+        metal_routing_freed_pct=18.0,
+        wafer_backside_cost_adder_pct=4.5,
+    ),
+    "bspdn_tsmc_spr": PdnArchitectureSpec(
+        pdn_id="bspdn_tsmc_spr",
+        label="BSPDN TSMC Super Power Rail (A16 Direct Backside)",
+        short_label="TSMC SUPER RAIL",
+        r_static_uohm_3nm=8.4,
+        r_dynamic_uohm_3nm=5.4,
+        m1_m2_eff_area_cm2_3nm=2.32e-3,
+        activation_energy_ev=0.86,
+        metal_routing_freed_pct=22.0,
+        wafer_backside_cost_adder_pct=6.2,
+    ),
+}
+
+NODE_PDN_SCALING: Dict[ProcessNodeId, Tuple[float, float]] = {
+    # (resistance_multiplier, effective_metal_area_multiplier)
+    "5nm_finfet": (0.90, 1.12),
+    "3nm_gaa": (1.00, 1.00),
+    "2nm_gaa": (1.14, 0.88),
+}
+
+TOPOLOGY_PDN_SCALING: Dict[TopologyId, float] = {
+    "monolithic_814": 1.06,
+    "dual_410": 1.02,
+    "quad_205": 1.00,
 }
 
 
@@ -1038,4 +1110,324 @@ def build_silicon_signoff(
         "power_breakdown": thermal["power_breakdown"],
         "ucie_summary": ucie,
         "def_floorplan": def_snippet,
+    }
+
+
+# ---------------------------------------------------------------------------
+# v2.0: BSPDN vs FSPDN IR-Drop Power Delivery & Black's Equation EM Sign-Off
+# ---------------------------------------------------------------------------
+
+
+def blacks_equation_mttf_years(
+    current_density_ma_cm2: float,
+    tj_c: float,
+    activation_energy_ev: float = 0.85,
+    current_exponent_n: float = BLACKS_CURRENT_EXPONENT_N,
+    prefactor_a_years: float = BLACKS_PREFACTOR_A_YRS,
+) -> float:
+    """Black's Equation Electromigration MTTF: MTTF = A * J^(-n) * exp(Ea / (k_B * T))."""
+    if current_density_ma_cm2 <= 0.0:
+        raise ValueError("current_density_ma_cm2 must be strictly positive")
+    t_kelvin = tj_c + 273.15
+    if t_kelvin <= 0.0:
+        raise ValueError("Absolute junction temperature must be positive")
+    exponent = activation_energy_ev / (BOLTZMANN_EV_PER_K * t_kelvin)
+    return float(
+        prefactor_a_years * (current_density_ma_cm2 ** (-current_exponent_n)) * math.exp(exponent)
+    )
+
+
+def arrhenius_acceleration_factor(
+    tj_c: float,
+    ref_temp_c: float = EM_REFERENCE_TEMP_C,
+    activation_energy_ev: float = 0.85,
+) -> float:
+    """Arrhenius EM thermal acceleration factor relative to reference temperature (85 C)."""
+    t_k = tj_c + 273.15
+    t_ref_k = ref_temp_c + 273.15
+    if t_k <= 0.0 or t_ref_k <= 0.0:
+        raise ValueError("Absolute temperatures must be positive")
+    return float(
+        math.exp((activation_energy_ev / BOLTZMANN_EV_PER_K) * ((1.0 / t_ref_k) - (1.0 / t_k)))
+    )
+
+
+def _evaluate_single_pdn(
+    pdn: PdnArchitectureSpec,
+    node_id: ProcessNodeId,
+    topology_id: TopologyId,
+    compute_tdp_w: float,
+    vdd_v: float,
+    tj_c: float,
+    di_dt_burst_factor: float,
+) -> Dict[str, object]:
+    r_node_scale, area_node_scale = NODE_PDN_SCALING[node_id]
+    topo_scale = TOPOLOGY_PDN_SCALING[topology_id]
+
+    i_core_a = compute_tdp_w / vdd_v
+    r_static_uohm = pdn.r_static_uohm_3nm * r_node_scale * topo_scale
+    r_dynamic_uohm = pdn.r_dynamic_uohm_3nm * r_node_scale * topo_scale * di_dt_burst_factor
+    r_total_uohm = r_static_uohm + r_dynamic_uohm
+
+    static_ir_mv = i_core_a * r_static_uohm * 1e-3
+    dynamic_ir_mv = i_core_a * r_dynamic_uohm * 1e-3
+    total_ir_mv = static_ir_mv + dynamic_ir_mv
+
+    vdd_mv = vdd_v * 1000.0
+    static_ir_pct = (static_ir_mv / vdd_mv) * 100.0
+    dynamic_ir_pct = (dynamic_ir_mv / vdd_mv) * 100.0
+    total_ir_pct = (total_ir_mv / vdd_mv) * 100.0
+    effective_vdd_min_v = max(0.0, vdd_v - total_ir_mv / 1000.0)
+
+    timing_closure_violated = total_ir_pct > IR_DROP_TIMING_LIMIT_PCT
+    timing_derate_late = 1.0 + (total_ir_pct / 100.0) * 2.1
+    clock_uncertainty_ps = total_ir_mv * 0.65
+
+    eff_area_cm2 = (pdn.m1_m2_eff_area_cm2_3nm * area_node_scale) / topo_scale
+    current_density_ma_cm2 = (i_core_a / eff_area_cm2) / 1e6
+    j_rule_violated = current_density_ma_cm2 > EM_CURRENT_DENSITY_LIMIT_MA_CM2
+
+    em_mttf_years = blacks_equation_mttf_years(
+        current_density_ma_cm2=current_density_ma_cm2,
+        tj_c=tj_c,
+        activation_energy_ev=pdn.activation_energy_ev,
+    )
+    arrhenius_af = arrhenius_acceleration_factor(
+        tj_c=tj_c,
+        ref_temp_c=EM_REFERENCE_TEMP_C,
+        activation_energy_ev=pdn.activation_energy_ev,
+    )
+    em_10yr_passed = em_mttf_years >= EM_MTTF_TARGET_YEARS
+
+    if timing_closure_violated and not em_10yr_passed:
+        verdict = "CRITICAL_PDN_FAIL"
+    elif timing_closure_violated:
+        verdict = "IR_DROP_TIMING_FAIL"
+    elif not em_10yr_passed:
+        verdict = "EM_RELIABILITY_FAIL"
+    else:
+        verdict = "POWER_SIGNOFF_PASS"
+
+    return {
+        "pdn_id": pdn.pdn_id,
+        "label": pdn.label,
+        "short_label": pdn.short_label,
+        "core_current_a": round(i_core_a, 2),
+        "r_static_uohm": round(r_static_uohm, 3),
+        "r_dynamic_uohm": round(r_dynamic_uohm, 3),
+        "r_total_uohm": round(r_total_uohm, 3),
+        "static_ir_drop_mv": round(static_ir_mv, 2),
+        "dynamic_ir_drop_mv": round(dynamic_ir_mv, 2),
+        "total_ir_drop_mv": round(total_ir_mv, 2),
+        "static_ir_drop_pct": round(static_ir_pct, 2),
+        "dynamic_ir_drop_pct": round(dynamic_ir_pct, 2),
+        "total_ir_drop_pct": round(total_ir_pct, 2),
+        "effective_vdd_min_v": round(effective_vdd_min_v, 4),
+        "timing_closure_violated": timing_closure_violated,
+        "timing_derate_late": round(timing_derate_late, 4),
+        "clock_uncertainty_ps": round(clock_uncertainty_ps, 2),
+        "m1_m2_current_density_ma_cm2": round(current_density_ma_cm2, 4),
+        "em_current_density_limit_ma_cm2": EM_CURRENT_DENSITY_LIMIT_MA_CM2,
+        "j_rule_violated": j_rule_violated,
+        "activation_energy_ev": pdn.activation_energy_ev,
+        "em_mttf_years": round(em_mttf_years, 2),
+        "arrhenius_af_vs_85c": round(arrhenius_af, 3),
+        "em_10yr_passed": em_10yr_passed,
+        "metal_routing_freed_pct": pdn.metal_routing_freed_pct,
+        "wafer_backside_cost_adder_pct": pdn.wafer_backside_cost_adder_pct,
+        "pdn_verdict": verdict,
+    }
+
+
+def generate_liberty_sdc_constraints(
+    node_id: ProcessNodeId,
+    topology_id: TopologyId,
+    vdd_v: float,
+    tj_c: float,
+    selected_eval: Dict[str, object],
+) -> str:
+    """Emit standards-inspired Synopsys SDC + Liberty operating-condition power sign-off snippet."""
+    node = PROCESS_NODES[node_id]
+    topo = TOPOLOGIES[topology_id]
+    eff_vdd = float(selected_eval["effective_vdd_min_v"])
+    derate_late = float(selected_eval["timing_derate_late"])
+    clk_unc_ps = float(selected_eval["clock_uncertainty_ps"])
+    total_ir_mv = float(selected_eval["total_ir_drop_mv"])
+    total_ir_pct = float(selected_eval["total_ir_drop_pct"])
+    mttf_yrs = float(selected_eval["em_mttf_years"])
+    j_ma = float(selected_eval["m1_m2_current_density_ma_cm2"])
+    pdn_id = str(selected_eval["pdn_id"]).upper()
+    verdict = str(selected_eval["pdn_verdict"])
+
+    lines = [
+        "# SYNTH-CHIP-SILICON v2.0 // LIBERTY & SDC POWER INTEGRITY SIGN-OFF",
+        f"# PROCESS_NODE: {node.label} | TOPOLOGY: {topo.label} | PDN: {pdn_id}",
+        f"# SIGN_OFF_VERDICT: {verdict}",
+        f"# IR_DROP_TOTAL: {total_ir_mv:.2f} mV ({total_ir_pct:.2f}% VDD) | LIMIT: {IR_DROP_TIMING_LIMIT_PCT:.1f}%",
+        f"# EM_BLACKS_MTTF: {mttf_yrs:.2f} YEARS (TARGET >= {EM_MTTF_TARGET_YEARS:.1f} YR) | J_M1M2: {j_ma:.4f} MA/cm2",
+        "set sdc_version 2.1",
+        f"set_operating_conditions -analysis_type on_chip_variation -max {node_id.upper()}_SSG_{eff_vdd:.3f}V_{int(round(tj_c))}C",
+        f"set_voltage {eff_vdd:.4f} -min {max(0.0, eff_vdd - 0.008):.4f} -object_list [get_supply_nets VDD_CORE]",
+        "set_voltage 0.0000 -object_list [get_supply_nets VSS_CORE]",
+        f"set_timing_derate -late -cell_delay {derate_late:.4f}",
+        f"set_timing_derate -late -net_delay {round(1.0 + (derate_late - 1.0) * 0.65, 4):.4f}",
+        f"set_clock_uncertainty -setup {round(clk_unc_ps / 1000.0, 4):.4f} [all_clocks]",
+        f"# END LIBERTY/SDC SIGN-OFF ({pdn_id})",
+    ]
+    return "\n".join(lines)
+
+
+def analyze_bspdn_power_signoff(
+    node_id: ProcessNodeId = "3nm_gaa",
+    topology_id: TopologyId = "quad_205",
+    pdn_architecture: PdnArchitectureId = "bspdn_powervia",
+    compute_tdp_w: float = 700.0,
+    vdd_v: float = VDD_NOMINAL_V,
+    tj_c: float = 95.0,
+    di_dt_burst_factor: float = 1.0,
+) -> Dict[str, object]:
+    """Analyze FSPDN vs BSPDN (PowerVia / TSMC SPR) IR-Drop & Black's Equation EM Sign-Off."""
+    if node_id not in PROCESS_NODES:
+        raise ValueError(f"Unsupported process node: {node_id}")
+    if topology_id not in TOPOLOGIES:
+        raise ValueError(f"Unsupported topology: {topology_id}")
+    if pdn_architecture not in PDN_ARCHITECTURES:
+        raise ValueError(f"Unsupported PDN architecture: {pdn_architecture}")
+    if not (100.0 <= compute_tdp_w <= 2000.0):
+        raise ValueError("compute_tdp_w must be within [100.0, 2000.0] W")
+    if not (0.55 <= vdd_v <= 1.10):
+        raise ValueError("vdd_v must be within [0.55, 1.10] V")
+    if not (25.0 <= tj_c <= 150.0):
+        raise ValueError("tj_c must be within [25.0, 150.0] C")
+    if not (0.5 <= di_dt_burst_factor <= 2.0):
+        raise ValueError("di_dt_burst_factor must be within [0.5, 2.0]")
+
+    comparisons: Dict[str, Dict[str, object]] = {}
+    for pid, spec in PDN_ARCHITECTURES.items():
+        comparisons[pid] = _evaluate_single_pdn(
+            pdn=spec,
+            node_id=node_id,
+            topology_id=topology_id,
+            compute_tdp_w=compute_tdp_w,
+            vdd_v=vdd_v,
+            tj_c=tj_c,
+            di_dt_burst_factor=di_dt_burst_factor,
+        )
+
+    fspdn_ir = float(comparisons["fspdn_frontside"]["total_ir_drop_mv"])
+    fspdn_mttf = float(comparisons["fspdn_frontside"]["em_mttf_years"])
+    for pid, comp in comparisons.items():
+        ir_mv = float(comp["total_ir_drop_mv"])
+        mttf_yr = float(comp["em_mttf_years"])
+        ir_reduction_pct = ((fspdn_ir - ir_mv) / fspdn_ir) * 100.0 if fspdn_ir > 0 else 0.0
+        mttf_gain_x = mttf_yr / max(fspdn_mttf, 1e-6)
+        comp["ir_drop_reduction_vs_fspdn_pct"] = round(ir_reduction_pct, 2)
+        comp["em_mttf_gain_vs_fspdn_x"] = round(mttf_gain_x, 2)
+
+    selected = comparisons[pdn_architecture]
+
+    # Current sweep curve across 300W -> 1200W (400A -> 1600A @ 0.75V)
+    current_sweep_curve: List[Dict[str, float]] = []
+    for p_w in range(300, 1201, 100):
+        f_pt = _evaluate_single_pdn(
+            PDN_ARCHITECTURES["fspdn_frontside"], node_id, topology_id, float(p_w), vdd_v, tj_c, di_dt_burst_factor
+        )
+        p_pt = _evaluate_single_pdn(
+            PDN_ARCHITECTURES["bspdn_powervia"], node_id, topology_id, float(p_w), vdd_v, tj_c, di_dt_burst_factor
+        )
+        s_pt = _evaluate_single_pdn(
+            PDN_ARCHITECTURES["bspdn_tsmc_spr"], node_id, topology_id, float(p_w), vdd_v, tj_c, di_dt_burst_factor
+        )
+        f_mv = float(f_pt["total_ir_drop_mv"])
+        p_mv = float(p_pt["total_ir_drop_mv"])
+        current_sweep_curve.append(
+            {
+                "power_w": float(p_w),
+                "current_a": round(float(p_w) / vdd_v, 1),
+                "fspdn_ir_drop_pct": float(f_pt["total_ir_drop_pct"]),
+                "bspdn_powervia_ir_drop_pct": float(p_pt["total_ir_drop_pct"]),
+                "bspdn_tsmc_spr_ir_drop_pct": float(s_pt["total_ir_drop_pct"]),
+                "fspdn_ir_drop_mv": f_mv,
+                "bspdn_powervia_ir_drop_mv": p_mv,
+                "bspdn_tsmc_spr_ir_drop_mv": float(s_pt["total_ir_drop_mv"]),
+                "ir_reduction_powervia_pct": round(((f_mv - p_mv) / max(f_mv, 1e-6)) * 100.0, 2),
+            }
+        )
+
+    # Temperature sweep curve across Tj = 55C -> 130C for Black's Equation Arrhenius MTTF
+    temperature_mttf_curve: List[Dict[str, float]] = []
+    for t_step in range(55, 131, 5):
+        t_val = float(t_step)
+        f_t = _evaluate_single_pdn(
+            PDN_ARCHITECTURES["fspdn_frontside"], node_id, topology_id, compute_tdp_w, vdd_v, t_val, di_dt_burst_factor
+        )
+        p_t = _evaluate_single_pdn(
+            PDN_ARCHITECTURES["bspdn_powervia"], node_id, topology_id, compute_tdp_w, vdd_v, t_val, di_dt_burst_factor
+        )
+        s_t = _evaluate_single_pdn(
+            PDN_ARCHITECTURES["bspdn_tsmc_spr"], node_id, topology_id, compute_tdp_w, vdd_v, t_val, di_dt_burst_factor
+        )
+        temperature_mttf_curve.append(
+            {
+                "tj_c": t_val,
+                "fspdn_mttf_years": float(f_t["em_mttf_years"]),
+                "bspdn_powervia_mttf_years": float(p_t["em_mttf_years"]),
+                "bspdn_tsmc_spr_mttf_years": float(s_t["em_mttf_years"]),
+                "arrhenius_af": float(f_t["arrhenius_af_vs_85c"]),
+            }
+        )
+
+    sdc_constraints = generate_liberty_sdc_constraints(
+        node_id=node_id,
+        topology_id=topology_id,
+        vdd_v=vdd_v,
+        tj_c=tj_c,
+        selected_eval=selected,
+    )
+
+    powervia_reduction = float(comparisons["bspdn_powervia"]["ir_drop_reduction_vs_fspdn_pct"])
+    spr_reduction = float(comparisons["bspdn_tsmc_spr"]["ir_drop_reduction_vs_fspdn_pct"])
+
+    return {
+        "operating_point": {
+            "node_id": node_id,
+            "node_label": PROCESS_NODES[node_id].label,
+            "topology_id": topology_id,
+            "topology_label": TOPOLOGIES[topology_id].label,
+            "pdn_architecture": pdn_architecture,
+            "compute_tdp_w": round(compute_tdp_w, 2),
+            "vdd_nominal_v": round(vdd_v, 3),
+            "core_current_a": round(compute_tdp_w / vdd_v, 2),
+            "tj_c": round(tj_c, 2),
+            "di_dt_burst_factor": round(di_dt_burst_factor, 2),
+        },
+        "limits": {
+            "ir_drop_timing_limit_pct": IR_DROP_TIMING_LIMIT_PCT,
+            "ir_drop_timing_limit_mv": round(vdd_v * 1000.0 * (IR_DROP_TIMING_LIMIT_PCT / 100.0), 2),
+            "em_mttf_target_years": EM_MTTF_TARGET_YEARS,
+            "em_current_density_limit_ma_cm2": EM_CURRENT_DENSITY_LIMIT_MA_CM2,
+            "blacks_current_exponent_n": BLACKS_CURRENT_EXPONENT_N,
+            "boltzmann_ev_per_k": BOLTZMANN_EV_PER_K,
+        },
+        "selected": selected,
+        "comparisons": comparisons,
+        "bspdn_powervia_ir_reduction_pct": powervia_reduction,
+        "bspdn_tsmc_spr_ir_reduction_pct": spr_reduction,
+        "checks": {
+            "ir_drop_under_5pct": not bool(selected["timing_closure_violated"]),
+            "em_mttf_over_10yr": bool(selected["em_10yr_passed"]),
+            "j_within_em_rule": not bool(selected["j_rule_violated"]),
+        },
+        "current_sweep_curve": current_sweep_curve,
+        "temperature_mttf_curve": temperature_mttf_curve,
+        "liberty_sdc_signoff": {
+            "format": "LIBERTY_OCV_SDC_2.1",
+            "nom_voltage_v": round(vdd_v, 3),
+            "derated_vdd_min_v": selected["effective_vdd_min_v"],
+            "nom_temperature_c": round(tj_c, 2),
+            "timing_derate_late": selected["timing_derate_late"],
+            "clock_uncertainty_ps": selected["clock_uncertainty_ps"],
+            "signoff_verdict": selected["pdn_verdict"],
+            "sdc_constraints": sdc_constraints,
+        },
     }

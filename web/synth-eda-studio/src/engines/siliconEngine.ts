@@ -7,6 +7,12 @@ export type ProcessNodeId = '5nm_finfet' | '3nm_gaa' | '2nm_gaa';
 export type TopologyId = 'monolithic_814' | 'dual_410' | 'quad_205';
 export type CoolingModeId = 'air_heatsink' | 'liquid_coldplate' | 'two_phase_immersion';
 export type UciePackageTierId = 'standard_2d' | 'advanced_cowos_l' | 'hybrid_3d_soic';
+export type PdnArchitectureId = 'fspdn_frontside' | 'bspdn_powervia' | 'bspdn_tsmc_spr';
+export type PdnVerdict =
+  | 'POWER_SIGNOFF_PASS'
+  | 'IR_DROP_TIMING_FAIL'
+  | 'EM_RELIABILITY_FAIL'
+  | 'CRITICAL_PDN_FAIL';
 export type CellZone = 'COMPUTE' | 'HBM4' | 'UCIE_BRIDGE' | 'INTERPOSER' | 'SUBSTRATE';
 export type SignoffVerdict = 'SIGNOFF_PASS' | 'CONDITIONAL_WARNING' | 'THERMAL_FAIL';
 
@@ -23,6 +29,15 @@ export const TJ_THROTTLE_LIMIT_C = 105.0;
 export const HBM4_REFRESH_LIMIT_C = 85.0;
 export const HBM4_STACK_COUNT = 8;
 export const DEFAULT_HBM4_POWER_PER_STACK_W = 35.0;
+
+export const VDD_NOMINAL_V = 0.75;
+export const IR_DROP_TIMING_LIMIT_PCT = 5.0;
+export const EM_MTTF_TARGET_YEARS = 10.0;
+export const EM_CURRENT_DENSITY_LIMIT_MA_CM2 = 1.25;
+export const BOLTZMANN_EV_PER_K = 8.617333262e-5;
+export const BLACKS_CURRENT_EXPONENT_N = 1.8;
+export const BLACKS_PREFACTOR_A_YRS = 2.4e-11;
+export const EM_REFERENCE_TEMP_C = 85.0;
 
 export interface ProcessNodeSpec {
   node_id: ProcessNodeId;
@@ -66,6 +81,18 @@ export interface UcieTierSpec {
   latency_ns: number;
   routing_layers: number;
   max_shoreline_budget_mm: number;
+}
+
+export interface PdnArchitectureSpec {
+  pdn_id: PdnArchitectureId;
+  label: string;
+  short_label: string;
+  r_static_uohm_3nm: number;
+  r_dynamic_uohm_3nm: number;
+  m1_m2_eff_area_cm2_3nm: number;
+  activation_energy_ev: number;
+  metal_routing_freed_pct: number;
+  wafer_backside_cost_adder_pct: number;
 }
 
 export const PROCESS_NODES: Record<ProcessNodeId, ProcessNodeSpec> = {
@@ -198,6 +225,54 @@ export const UCIE_TIERS: Record<UciePackageTierId, UcieTierSpec> = {
     routing_layers: 4,
     max_shoreline_budget_mm: 92.0,
   },
+};
+
+export const PDN_ARCHITECTURES: Record<PdnArchitectureId, PdnArchitectureSpec> = {
+  fspdn_frontside: {
+    pdn_id: 'fspdn_frontside',
+    label: 'Frontside PDN (M1-M15 BEOL)',
+    short_label: 'FSPDN (M1-M15)',
+    r_static_uohm_3nm: 28.0,
+    r_dynamic_uohm_3nm: 16.0,
+    m1_m2_eff_area_cm2_3nm: 8.0e-4,
+    activation_energy_ev: 0.85,
+    metal_routing_freed_pct: 0.0,
+    wafer_backside_cost_adder_pct: 0.0,
+  },
+  bspdn_powervia: {
+    pdn_id: 'bspdn_powervia',
+    label: 'BSPDN Intel PowerVia (Backside BM0-BM3 + nTSV)',
+    short_label: 'BSPDN POWERVIA',
+    r_static_uohm_3nm: 9.5,
+    r_dynamic_uohm_3nm: 6.0,
+    m1_m2_eff_area_cm2_3nm: 2.08e-3,
+    activation_energy_ev: 0.85,
+    metal_routing_freed_pct: 18.0,
+    wafer_backside_cost_adder_pct: 4.5,
+  },
+  bspdn_tsmc_spr: {
+    pdn_id: 'bspdn_tsmc_spr',
+    label: 'BSPDN TSMC Super Power Rail (A16 Direct Backside)',
+    short_label: 'TSMC SUPER RAIL',
+    r_static_uohm_3nm: 8.4,
+    r_dynamic_uohm_3nm: 5.4,
+    m1_m2_eff_area_cm2_3nm: 2.32e-3,
+    activation_energy_ev: 0.86,
+    metal_routing_freed_pct: 22.0,
+    wafer_backside_cost_adder_pct: 6.2,
+  },
+};
+
+const NODE_PDN_SCALING: Record<ProcessNodeId, [number, number]> = {
+  '5nm_finfet': [0.9, 1.12],
+  '3nm_gaa': [1.0, 1.0],
+  '2nm_gaa': [1.14, 0.88],
+};
+
+const TOPOLOGY_PDN_SCALING: Record<TopologyId, number> = {
+  monolithic_814: 1.06,
+  dual_410: 1.02,
+  quad_205: 1.0,
 };
 
 export interface TopologyEconomics {
@@ -1317,4 +1392,442 @@ export function temperatureToHex(tempC: number): string {
       .toString(16)
       .padStart(2, '0');
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+// ---------------------------------------------------------------------------
+// v2.0: BSPDN vs FSPDN IR-Drop Power Delivery & Black's Equation EM Sign-Off
+// ---------------------------------------------------------------------------
+
+export interface PdnEvaluation {
+  pdn_id: PdnArchitectureId;
+  label: string;
+  short_label: string;
+  core_current_a: number;
+  r_static_uohm: number;
+  r_dynamic_uohm: number;
+  r_total_uohm: number;
+  static_ir_drop_mv: number;
+  dynamic_ir_drop_mv: number;
+  total_ir_drop_mv: number;
+  static_ir_drop_pct: number;
+  dynamic_ir_drop_pct: number;
+  total_ir_drop_pct: number;
+  effective_vdd_min_v: number;
+  timing_closure_violated: boolean;
+  timing_derate_late: number;
+  clock_uncertainty_ps: number;
+  m1_m2_current_density_ma_cm2: number;
+  em_current_density_limit_ma_cm2: number;
+  j_rule_violated: boolean;
+  activation_energy_ev: number;
+  em_mttf_years: number;
+  arrhenius_af_vs_85c: number;
+  em_10yr_passed: boolean;
+  metal_routing_freed_pct: number;
+  wafer_backside_cost_adder_pct: number;
+  pdn_verdict: PdnVerdict;
+  ir_drop_reduction_vs_fspdn_pct: number;
+  em_mttf_gain_vs_fspdn_x: number;
+}
+
+export interface BspdnCurrentSweepPoint {
+  power_w: number;
+  current_a: number;
+  fspdn_ir_drop_pct: number;
+  bspdn_powervia_ir_drop_pct: number;
+  bspdn_tsmc_spr_ir_drop_pct: number;
+  fspdn_ir_drop_mv: number;
+  bspdn_powervia_ir_drop_mv: number;
+  bspdn_tsmc_spr_ir_drop_mv: number;
+  ir_reduction_powervia_pct: number;
+}
+
+export interface BspdnTempMttfPoint {
+  tj_c: number;
+  fspdn_mttf_years: number;
+  bspdn_powervia_mttf_years: number;
+  bspdn_tsmc_spr_mttf_years: number;
+  arrhenius_af: number;
+}
+
+export interface BspdnPowerSignoffResult {
+  operating_point: {
+    node_id: ProcessNodeId;
+    node_label: string;
+    topology_id: TopologyId;
+    topology_label: string;
+    pdn_architecture: PdnArchitectureId;
+    compute_tdp_w: number;
+    vdd_nominal_v: number;
+    core_current_a: number;
+    tj_c: number;
+    di_dt_burst_factor: number;
+  };
+  limits: {
+    ir_drop_timing_limit_pct: number;
+    ir_drop_timing_limit_mv: number;
+    em_mttf_target_years: number;
+    em_current_density_limit_ma_cm2: number;
+    blacks_current_exponent_n: number;
+    boltzmann_ev_per_k: number;
+  };
+  selected: PdnEvaluation;
+  comparisons: Record<PdnArchitectureId, PdnEvaluation>;
+  bspdn_powervia_ir_reduction_pct: number;
+  bspdn_tsmc_spr_ir_reduction_pct: number;
+  checks: {
+    ir_drop_under_5pct: boolean;
+    em_mttf_over_10yr: boolean;
+    j_within_em_rule: boolean;
+  };
+  current_sweep_curve: BspdnCurrentSweepPoint[];
+  temperature_mttf_curve: BspdnTempMttfPoint[];
+  liberty_sdc_signoff: {
+    format: string;
+    nom_voltage_v: number;
+    derated_vdd_min_v: number;
+    nom_temperature_c: number;
+    timing_derate_late: number;
+    clock_uncertainty_ps: number;
+    signoff_verdict: PdnVerdict;
+    sdc_constraints: string;
+  };
+}
+
+export function blacksEquationMttfYears(
+  currentDensityMaCm2: number,
+  tjC: number,
+  activationEnergyEv = 0.85,
+  currentExponentN = BLACKS_CURRENT_EXPONENT_N,
+  prefactorAYears = BLACKS_PREFACTOR_A_YRS
+): number {
+  if (currentDensityMaCm2 <= 0.0) {
+    throw new Error('currentDensityMaCm2 must be strictly positive');
+  }
+  const tKelvin = tjC + 273.15;
+  if (tKelvin <= 0.0) {
+    throw new Error('Absolute junction temperature must be positive');
+  }
+  const exponent = activationEnergyEv / (BOLTZMANN_EV_PER_K * tKelvin);
+  return prefactorAYears * Math.pow(currentDensityMaCm2, -currentExponentN) * Math.exp(exponent);
+}
+
+export function arrheniusAccelerationFactor(
+  tjC: number,
+  refTempC = EM_REFERENCE_TEMP_C,
+  activationEnergyEv = 0.85
+): number {
+  const tK = tjC + 273.15;
+  const tRefK = refTempC + 273.15;
+  if (tK <= 0.0 || tRefK <= 0.0) {
+    throw new Error('Absolute temperatures must be positive');
+  }
+  return Math.exp((activationEnergyEv / BOLTZMANN_EV_PER_K) * (1.0 / tRefK - 1.0 / tK));
+}
+
+function evaluateSinglePdn(
+  pdn: PdnArchitectureSpec,
+  nodeId: ProcessNodeId,
+  topologyId: TopologyId,
+  computeTdpW: number,
+  vddV: number,
+  tjC: number,
+  diDtBurstFactor: number
+): PdnEvaluation {
+  const [rNodeScale, areaNodeScale] = NODE_PDN_SCALING[nodeId];
+  const topoScale = TOPOLOGY_PDN_SCALING[topologyId];
+
+  const iCoreA = computeTdpW / vddV;
+  const rStaticUohm = pdn.r_static_uohm_3nm * rNodeScale * topoScale;
+  const rDynamicUohm = pdn.r_dynamic_uohm_3nm * rNodeScale * topoScale * diDtBurstFactor;
+  const rTotalUohm = rStaticUohm + rDynamicUohm;
+
+  const staticIrMv = iCoreA * rStaticUohm * 1e-3;
+  const dynamicIrMv = iCoreA * rDynamicUohm * 1e-3;
+  const totalIrMv = staticIrMv + dynamicIrMv;
+
+  const vddMv = vddV * 1000.0;
+  const staticIrPct = (staticIrMv / vddMv) * 100.0;
+  const dynamicIrPct = (dynamicIrMv / vddMv) * 100.0;
+  const totalIrPct = (totalIrMv / vddMv) * 100.0;
+  const effectiveVddMinV = Math.max(0.0, vddV - totalIrMv / 1000.0);
+
+  const timingClosureViolated = totalIrPct > IR_DROP_TIMING_LIMIT_PCT;
+  const timingDerateLate = 1.0 + (totalIrPct / 100.0) * 2.1;
+  const clockUncertaintyPs = totalIrMv * 0.65;
+
+  const effAreaCm2 = (pdn.m1_m2_eff_area_cm2_3nm * areaNodeScale) / topoScale;
+  const currentDensityMaCm2 = iCoreA / effAreaCm2 / 1e6;
+  const jRuleViolated = currentDensityMaCm2 > EM_CURRENT_DENSITY_LIMIT_MA_CM2;
+
+  const emMttfYears = blacksEquationMttfYears(currentDensityMaCm2, tjC, pdn.activation_energy_ev);
+  const arrheniusAf = arrheniusAccelerationFactor(tjC, EM_REFERENCE_TEMP_C, pdn.activation_energy_ev);
+  const em10YrPassed = emMttfYears >= EM_MTTF_TARGET_YEARS;
+
+  let verdict: PdnVerdict;
+  if (timingClosureViolated && !em10YrPassed) {
+    verdict = 'CRITICAL_PDN_FAIL';
+  } else if (timingClosureViolated) {
+    verdict = 'IR_DROP_TIMING_FAIL';
+  } else if (!em10YrPassed) {
+    verdict = 'EM_RELIABILITY_FAIL';
+  } else {
+    verdict = 'POWER_SIGNOFF_PASS';
+  }
+
+  return {
+    pdn_id: pdn.pdn_id,
+    label: pdn.label,
+    short_label: pdn.short_label,
+    core_current_a: roundTo(iCoreA, 2),
+    r_static_uohm: roundTo(rStaticUohm, 3),
+    r_dynamic_uohm: roundTo(rDynamicUohm, 3),
+    r_total_uohm: roundTo(rTotalUohm, 3),
+    static_ir_drop_mv: roundTo(staticIrMv, 2),
+    dynamic_ir_drop_mv: roundTo(dynamicIrMv, 2),
+    total_ir_drop_mv: roundTo(totalIrMv, 2),
+    static_ir_drop_pct: roundTo(staticIrPct, 2),
+    dynamic_ir_drop_pct: roundTo(dynamicIrPct, 2),
+    total_ir_drop_pct: roundTo(totalIrPct, 2),
+    effective_vdd_min_v: roundTo(effectiveVddMinV, 4),
+    timing_closure_violated: timingClosureViolated,
+    timing_derate_late: roundTo(timingDerateLate, 4),
+    clock_uncertainty_ps: roundTo(clockUncertaintyPs, 2),
+    m1_m2_current_density_ma_cm2: roundTo(currentDensityMaCm2, 4),
+    em_current_density_limit_ma_cm2: EM_CURRENT_DENSITY_LIMIT_MA_CM2,
+    j_rule_violated: jRuleViolated,
+    activation_energy_ev: pdn.activation_energy_ev,
+    em_mttf_years: roundTo(emMttfYears, 2),
+    arrhenius_af_vs_85c: roundTo(arrheniusAf, 3),
+    em_10yr_passed: em10YrPassed,
+    metal_routing_freed_pct: pdn.metal_routing_freed_pct,
+    wafer_backside_cost_adder_pct: pdn.wafer_backside_cost_adder_pct,
+    pdn_verdict: verdict,
+    ir_drop_reduction_vs_fspdn_pct: 0.0,
+    em_mttf_gain_vs_fspdn_x: 1.0,
+  };
+}
+
+export function generateLibertySdcConstraints(
+  nodeId: ProcessNodeId,
+  topologyId: TopologyId,
+  tjC: number,
+  selectedEval: PdnEvaluation
+): string {
+  const node = PROCESS_NODES[nodeId];
+  const topo = TOPOLOGIES[topologyId];
+  const effVdd = selectedEval.effective_vdd_min_v;
+  const derateLate = selectedEval.timing_derate_late;
+  const clkUncPs = selectedEval.clock_uncertainty_ps;
+  const pdnUpper = selectedEval.pdn_id.toUpperCase();
+
+  return [
+    '# SYNTH-CHIP-SILICON v2.0 // LIBERTY & SDC POWER INTEGRITY SIGN-OFF',
+    `# PROCESS_NODE: ${node.label} | TOPOLOGY: ${topo.label} | PDN: ${pdnUpper}`,
+    `# SIGN_OFF_VERDICT: ${selectedEval.pdn_verdict}`,
+    `# IR_DROP_TOTAL: ${selectedEval.total_ir_drop_mv.toFixed(2)} mV (${selectedEval.total_ir_drop_pct.toFixed(2)}% VDD) | LIMIT: ${IR_DROP_TIMING_LIMIT_PCT.toFixed(1)}%`,
+    `# EM_BLACKS_MTTF: ${selectedEval.em_mttf_years.toFixed(2)} YEARS (TARGET >= ${EM_MTTF_TARGET_YEARS.toFixed(1)} YR) | J_M1M2: ${selectedEval.m1_m2_current_density_ma_cm2.toFixed(4)} MA/cm2`,
+    'set sdc_version 2.1',
+    `set_operating_conditions -analysis_type on_chip_variation -max ${nodeId.toUpperCase()}_SSG_${effVdd.toFixed(3)}V_${Math.round(tjC)}C`,
+    `set_voltage ${effVdd.toFixed(4)} -min ${Math.max(0.0, effVdd - 0.008).toFixed(4)} -object_list [get_supply_nets VDD_CORE]`,
+    'set_voltage 0.0000 -object_list [get_supply_nets VSS_CORE]',
+    `set_timing_derate -late -cell_delay ${derateLate.toFixed(4)}`,
+    `set_timing_derate -late -net_delay ${roundTo(1.0 + (derateLate - 1.0) * 0.65, 4).toFixed(4)}`,
+    `set_clock_uncertainty -setup ${roundTo(clkUncPs / 1000.0, 4).toFixed(4)} [all_clocks]`,
+    `# END LIBERTY/SDC SIGN-OFF (${pdnUpper})`,
+  ].join('\n');
+}
+
+export function analyzeBspdnPowerSignoff(
+  nodeId: ProcessNodeId = '3nm_gaa',
+  topologyId: TopologyId = 'quad_205',
+  pdnArchitecture: PdnArchitectureId = 'bspdn_powervia',
+  computeTdpW = 700.0,
+  vddV = VDD_NOMINAL_V,
+  tjC = 95.0,
+  diDtBurstFactor = 1.0
+): BspdnPowerSignoffResult {
+  if (computeTdpW < 100.0 || computeTdpW > 2000.0) {
+    throw new Error('computeTdpW must be within [100.0, 2000.0] W');
+  }
+  if (vddV < 0.55 || vddV > 1.1) {
+    throw new Error('vddV must be within [0.55, 1.10] V');
+  }
+  if (tjC < 25.0 || tjC > 150.0) {
+    throw new Error('tjC must be within [25.0, 150.0] C');
+  }
+  if (diDtBurstFactor < 0.5 || diDtBurstFactor > 2.0) {
+    throw new Error('diDtBurstFactor must be within [0.5, 2.0]');
+  }
+
+  const comparisons: Record<PdnArchitectureId, PdnEvaluation> = {
+    fspdn_frontside: evaluateSinglePdn(
+      PDN_ARCHITECTURES.fspdn_frontside,
+      nodeId,
+      topologyId,
+      computeTdpW,
+      vddV,
+      tjC,
+      diDtBurstFactor
+    ),
+    bspdn_powervia: evaluateSinglePdn(
+      PDN_ARCHITECTURES.bspdn_powervia,
+      nodeId,
+      topologyId,
+      computeTdpW,
+      vddV,
+      tjC,
+      diDtBurstFactor
+    ),
+    bspdn_tsmc_spr: evaluateSinglePdn(
+      PDN_ARCHITECTURES.bspdn_tsmc_spr,
+      nodeId,
+      topologyId,
+      computeTdpW,
+      vddV,
+      tjC,
+      diDtBurstFactor
+    ),
+  };
+
+  const fspdnIr = comparisons.fspdn_frontside.total_ir_drop_mv;
+  const fspdnMttf = comparisons.fspdn_frontside.em_mttf_years;
+  for (const pid of ['fspdn_frontside', 'bspdn_powervia', 'bspdn_tsmc_spr'] as PdnArchitectureId[]) {
+    const comp = comparisons[pid];
+    comp.ir_drop_reduction_vs_fspdn_pct =
+      fspdnIr > 0 ? roundTo(((fspdnIr - comp.total_ir_drop_mv) / fspdnIr) * 100.0, 2) : 0.0;
+    comp.em_mttf_gain_vs_fspdn_x = roundTo(comp.em_mttf_years / Math.max(fspdnMttf, 1e-6), 2);
+  }
+
+  const selected = comparisons[pdnArchitecture];
+
+  const currentSweepCurve: BspdnCurrentSweepPoint[] = [];
+  for (let pW = 300; pW <= 1200; pW += 100) {
+    const fPt = evaluateSinglePdn(
+      PDN_ARCHITECTURES.fspdn_frontside,
+      nodeId,
+      topologyId,
+      pW,
+      vddV,
+      tjC,
+      diDtBurstFactor
+    );
+    const pPt = evaluateSinglePdn(
+      PDN_ARCHITECTURES.bspdn_powervia,
+      nodeId,
+      topologyId,
+      pW,
+      vddV,
+      tjC,
+      diDtBurstFactor
+    );
+    const sPt = evaluateSinglePdn(
+      PDN_ARCHITECTURES.bspdn_tsmc_spr,
+      nodeId,
+      topologyId,
+      pW,
+      vddV,
+      tjC,
+      diDtBurstFactor
+    );
+    currentSweepCurve.push({
+      power_w: pW,
+      current_a: roundTo(pW / vddV, 1),
+      fspdn_ir_drop_pct: fPt.total_ir_drop_pct,
+      bspdn_powervia_ir_drop_pct: pPt.total_ir_drop_pct,
+      bspdn_tsmc_spr_ir_drop_pct: sPt.total_ir_drop_pct,
+      fspdn_ir_drop_mv: fPt.total_ir_drop_mv,
+      bspdn_powervia_ir_drop_mv: pPt.total_ir_drop_mv,
+      bspdn_tsmc_spr_ir_drop_mv: sPt.total_ir_drop_mv,
+      ir_reduction_powervia_pct: roundTo(
+        ((fPt.total_ir_drop_mv - pPt.total_ir_drop_mv) / Math.max(fPt.total_ir_drop_mv, 1e-6)) *
+          100.0,
+        2
+      ),
+    });
+  }
+
+  const temperatureMttfCurve: BspdnTempMttfPoint[] = [];
+  for (let tStep = 55; tStep <= 130; tStep += 5) {
+    const fT = evaluateSinglePdn(
+      PDN_ARCHITECTURES.fspdn_frontside,
+      nodeId,
+      topologyId,
+      computeTdpW,
+      vddV,
+      tStep,
+      diDtBurstFactor
+    );
+    const pT = evaluateSinglePdn(
+      PDN_ARCHITECTURES.bspdn_powervia,
+      nodeId,
+      topologyId,
+      computeTdpW,
+      vddV,
+      tStep,
+      diDtBurstFactor
+    );
+    const sT = evaluateSinglePdn(
+      PDN_ARCHITECTURES.bspdn_tsmc_spr,
+      nodeId,
+      topologyId,
+      computeTdpW,
+      vddV,
+      tStep,
+      diDtBurstFactor
+    );
+    temperatureMttfCurve.push({
+      tj_c: tStep,
+      fspdn_mttf_years: fT.em_mttf_years,
+      bspdn_powervia_mttf_years: pT.em_mttf_years,
+      bspdn_tsmc_spr_mttf_years: sT.em_mttf_years,
+      arrhenius_af: fT.arrhenius_af_vs_85c,
+    });
+  }
+
+  const sdcConstraints = generateLibertySdcConstraints(nodeId, topologyId, tjC, selected);
+
+  return {
+    operating_point: {
+      node_id: nodeId,
+      node_label: PROCESS_NODES[nodeId].label,
+      topology_id: topologyId,
+      topology_label: TOPOLOGIES[topologyId].label,
+      pdn_architecture: pdnArchitecture,
+      compute_tdp_w: roundTo(computeTdpW, 2),
+      vdd_nominal_v: roundTo(vddV, 3),
+      core_current_a: roundTo(computeTdpW / vddV, 2),
+      tj_c: roundTo(tjC, 2),
+      di_dt_burst_factor: roundTo(diDtBurstFactor, 2),
+    },
+    limits: {
+      ir_drop_timing_limit_pct: IR_DROP_TIMING_LIMIT_PCT,
+      ir_drop_timing_limit_mv: roundTo(vddV * 1000.0 * (IR_DROP_TIMING_LIMIT_PCT / 100.0), 2),
+      em_mttf_target_years: EM_MTTF_TARGET_YEARS,
+      em_current_density_limit_ma_cm2: EM_CURRENT_DENSITY_LIMIT_MA_CM2,
+      blacks_current_exponent_n: BLACKS_CURRENT_EXPONENT_N,
+      boltzmann_ev_per_k: BOLTZMANN_EV_PER_K,
+    },
+    selected,
+    comparisons,
+    bspdn_powervia_ir_reduction_pct: comparisons.bspdn_powervia.ir_drop_reduction_vs_fspdn_pct,
+    bspdn_tsmc_spr_ir_reduction_pct: comparisons.bspdn_tsmc_spr.ir_drop_reduction_vs_fspdn_pct,
+    checks: {
+      ir_drop_under_5pct: !selected.timing_closure_violated,
+      em_mttf_over_10yr: selected.em_10yr_passed,
+      j_within_em_rule: !selected.j_rule_violated,
+    },
+    current_sweep_curve: currentSweepCurve,
+    temperature_mttf_curve: temperatureMttfCurve,
+    liberty_sdc_signoff: {
+      format: 'LIBERTY_OCV_SDC_2.1',
+      nom_voltage_v: roundTo(vddV, 3),
+      derated_vdd_min_v: selected.effective_vdd_min_v,
+      nom_temperature_c: roundTo(tjC, 2),
+      timing_derate_late: selected.timing_derate_late,
+      clock_uncertainty_ps: selected.clock_uncertainty_ps,
+      signoff_verdict: selected.pdn_verdict,
+      sdc_constraints: sdcConstraints,
+    },
+  };
 }
