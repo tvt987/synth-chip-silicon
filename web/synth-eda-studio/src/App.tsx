@@ -1,5 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
-import { ThermalHeatmap2D } from './components/ThermalHeatmap2D';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   COOLING_MODES,
   DEFAULT_HBM4_POWER_PER_STACK_W,
@@ -15,76 +14,138 @@ import {
   type TopologyId,
   type UciePackageTierId,
   analyzeBspdnPowerSignoff,
+  analyzeElmoreStaTiming,
   analyzeWaferYield,
   buildSiliconSignoff,
+  computeCmosPowerBreakdown,
+  computeRentsRuleWirelength,
   evaluateHighNaAndWarpage,
   solveThermalGrid,
 } from './engines/siliconEngine';
+import type {
+  SelectedStageTarget,
+  StageCameraPresetId,
+  StageInspectionModeId,
+} from './components/SiliconCleanroomStage3D';
+import type { DeepLabSectionId } from './components/WorkbenchDeepLab';
 import { TRANSLATIONS, type Locale } from './i18n/translations';
 import { resolveStudioShortcut } from './utils/studioMotion';
 
-const CowosPackage3D = lazy(() =>
-  import('./components/CowosPackage3D').then((m) => ({ default: m.CowosPackage3D }))
-);
-const WaferYieldPanel = lazy(() =>
-  import('./components/WaferYieldPanel').then((m) => ({ default: m.WaferYieldPanel }))
-);
-const UcieDefExportPanel = lazy(() =>
-  import('./components/UcieDefExportPanel').then((m) => ({ default: m.UcieDefExportPanel }))
-);
-const BspdnPowerEmPanel = lazy(() =>
-  import('./components/BspdnPowerEmPanel').then((m) => ({ default: m.BspdnPowerEmPanel }))
-);
-const HighNaWarpagePanel = lazy(() =>
-  import('./components/HighNaWarpagePanel').then((m) => ({ default: m.HighNaWarpagePanel }))
+const SiliconCleanroomStage3D = lazy(() =>
+  import('./components/SiliconCleanroomStage3D').then((m) => ({
+    default: m.SiliconCleanroomStage3D,
+  }))
 );
 
-type WorkbenchTab = 'thermal' | 'wafer' | 'ucie' | 'power' | 'highna';
+// Rule 5: Single lazy workbench-deep chunk grouping all below-the-fold engineering modules
+const WorkbenchDeepLab = lazy(() =>
+  import('./components/WorkbenchDeepLab').then((m) => ({
+    default: m.WorkbenchDeepLab,
+  }))
+);
 
-const WORKBENCH_TABS: WorkbenchTab[] = ['thermal', 'wafer', 'ucie', 'power', 'highna'];
+const DEEP_SECTIONS: DeepLabSectionId[] = [
+  'sta_thermal',
+  'wafer_finops',
+  'bspdn_em',
+  'highna_warpage',
+  'ucie_export',
+];
 const WAFER_SEEDS = [42031337, 88104219, 13379001];
 
-interface LithoSkeletonProps {
-  title: string;
-  subtitle: string;
-  compact?: boolean;
-}
-
-const LithographySkeleton: React.FC<LithoSkeletonProps> = ({ title, subtitle, compact }) => (
-  <div
-    className={`litho-skeleton ${compact ? 'litho-skeleton-3d' : ''}`}
-    role="status"
-    aria-live="polite"
-  >
-    <div className="litho-scan-bar" />
-    <span className="litho-skel-title mono">{title}</span>
-    <span className="litho-skel-sub mono">{subtitle}</span>
-    <div className="litho-skel-grid">
-      <div className="litho-skel-block" />
-      <div className="litho-skel-block" />
-      <div className="litho-skel-block" />
-    </div>
+const StageSkeleton: React.FC<{ title: string; subtitle: string }> = ({ title, subtitle }) => (
+  <div className="stage-skeleton" role="status" aria-live="polite">
+    <div className="stage-scan-line" />
+    <span className="stage-skel-title mono">{title}</span>
+    <span className="stage-skel-sub mono">{subtitle}</span>
   </div>
 );
 
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>('en');
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>('thermal');
+  const [deepSection, setDeepSection] = useState<DeepLabSectionId>('sta_thermal');
+  const [deepMounted, setDeepMounted] = useState<boolean>(false);
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
   const [simPaused, setSimPaused] = useState<boolean>(false);
   const [cameraResetSeq, setCameraResetSeq] = useState<number>(0);
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
 
-  // Wave 9 VIP Pro Studio Keyboard Shortcuts (1-5 tabs, Space play/pause, R reset camera, L EN/VI, ? legend)
+  // Interactive 3D Stage Modes & Direct Selection
+  const [inspectionMode, setInspectionMode] = useState<StageInspectionModeId>('floorplan');
+  const [cameraPreset, setCameraPreset] = useState<StageCameraPresetId>('cowos_iso');
+  const [coldplateCutaway, setColdplateCutaway] = useState<boolean>(false);
+  const [powerVirusActive, setPowerVirusActive] = useState<boolean>(false);
+  const [selectedTarget, setSelectedTarget] = useState<SelectedStageTarget>({
+    id: 'chiplet-0',
+    kind: 'chiplet',
+    label: 'CHIPLET-NW (205mm2)',
+    dieIndex: 0,
+    cellCoord: [4, 4],
+  });
+
+  // Shared Silicon & Packaging State
+  const [topologyId, setTopologyId] = useState<TopologyId>('quad_205');
+  const [nodeId, setNodeId] = useState<ProcessNodeId>('3nm_gaa');
+  const [d0PerCm2, setD0PerCm2] = useState<number>(0.2);
+  const [waferSeedIdx, setWaferSeedIdx] = useState<number>(0);
+
+  // Thermal FEA State
+  const [computeTdpW, setComputeTdpW] = useState<number>(700);
+  const [coolingMode, setCoolingMode] = useState<CoolingModeId>('liquid_coldplate');
+
+  // Rent's Rule, Elmore STA & CMOS Power State
+  const [clockFreqGhz, setClockFreqGhz] = useState<number>(3.2);
+  const [rentExponentP, setRentExponentP] = useState<number>(0.62);
+  const [activityAlpha, setActivityAlpha] = useState<number>(0.28);
+
+  // UCIe 2.0 Interconnect State
+  const [ucieTier, setUcieTier] = useState<UciePackageTierId>('advanced_cowos_l');
+  const [ucieDataRate, setUcieDataRate] = useState<number>(32);
+  const [ucieUtilization, setUcieUtilization] = useState<number>(0.75);
+
+  // BSPDN Power Delivery & Electromigration State
+  const [pdnArch, setPdnArch] = useState<PdnArchitectureId>('bspdn_powervia');
+  const [vddV, setVddV] = useState<number>(VDD_NOMINAL_V);
+  const [syncFeaTj, setSyncFeaTj] = useState<boolean>(true);
+  const [manualTjC, setManualTjC] = useState<number>(98);
+  const [diDtBurst, setDiDtBurst] = useState<number>(1.0);
+
+  // High-NA EUV (0.55 NA) & CoWoS-L Thermal Warpage State
+  const [lithoNodeId, setLithoNodeId] = useState<LithoNodeId>('2nm_n2');
+  const [waferVolumeK, setWaferVolumeK] = useState<number>(25);
+  const [doseMjCm2, setDoseMjCm2] = useState<number>(55);
+  const [reticleMult, setReticleMult] = useState<number>(4.5);
+  const [substrateType, setSubstrateType] = useState<SubstrateTypeId>('organic_cowos_l');
+  const [reflowTempC, setReflowTempC] = useState<number>(DEFAULT_REFLOW_TEMP_C);
+
+  const deepAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  // Mount single workbench-deep chunk strictly on scroll or click (guarantees <= 5 T=0 JS chunks, Rule 5!)
+  useEffect(() => {
+    if (deepMounted || typeof window === 'undefined') return;
+    const onScroll = () => {
+      if (window.scrollY > 25) {
+        setDeepMounted(true);
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [deepMounted]);
+
+  // Keyboard shortcuts (1-5 deep labs, Space play/pause, R reset cam, L EN/VI, ? legend)
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
-      const action = resolveStudioShortcut(ev, WORKBENCH_TABS.length);
+      const action = resolveStudioShortcut(ev, DEEP_SECTIONS.length);
       if (!action) return;
       if (action.type === 'tab') {
-        setActiveTab(WORKBENCH_TABS[action.index]);
+        setDeepMounted(true);
+        setDeepSection(DEEP_SECTIONS[action.index]);
       } else if (action.type === 'togglePlay') {
         ev.preventDefault();
         setSimPaused((prev) => !prev);
       } else if (action.type === 'resetCamera') {
+        setCameraPreset('cowos_iso');
         setCameraResetSeq((n) => n + 1);
       } else if (action.type === 'toggleLocale') {
         setLocale((prev) => (prev === 'en' ? 'vi' : 'en'));
@@ -99,37 +160,9 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Shared Silicon & Packaging State
-  const [topologyId, setTopologyId] = useState<TopologyId>('quad_205');
-  const [nodeId, setNodeId] = useState<ProcessNodeId>('3nm_gaa');
-  const [d0PerCm2, setD0PerCm2] = useState<number>(0.2);
-  const [waferSeedIdx, setWaferSeedIdx] = useState<number>(0);
-
-  // Thermal FEA State
-  const [computeTdpW, setComputeTdpW] = useState<number>(700);
-  const [coolingMode, setCoolingMode] = useState<CoolingModeId>('liquid_coldplate');
-
-  // UCIe 2.0 Interconnect State
-  const [ucieTier, setUcieTier] = useState<UciePackageTierId>('advanced_cowos_l');
-  const [ucieDataRate, setUcieDataRate] = useState<number>(32);
-  const [ucieUtilization, setUcieUtilization] = useState<number>(0.75);
-
-  // v2.0 BSPDN Power Delivery & Electromigration State
-  const [pdnArch, setPdnArch] = useState<PdnArchitectureId>('bspdn_powervia');
-  const [vddV, setVddV] = useState<number>(VDD_NOMINAL_V);
-  const [syncFeaTj, setSyncFeaTj] = useState<boolean>(true);
-  const [manualTjC, setManualTjC] = useState<number>(98);
-  const [diDtBurst, setDiDtBurst] = useState<number>(1.0);
-
-  // v3.0 High-NA EUV (0.55 NA) & CoWoS-L Thermal Warpage State
-  const [lithoNodeId, setLithoNodeId] = useState<LithoNodeId>('2nm_n2');
-  const [waferVolumeK, setWaferVolumeK] = useState<number>(25);
-  const [doseMjCm2, setDoseMjCm2] = useState<number>(55);
-  const [reticleMult, setReticleMult] = useState<number>(4.5);
-  const [substrateType, setSubstrateType] = useState<SubstrateTypeId>('organic_cowos_l');
-  const [reflowTempC, setReflowTempC] = useState<number>(DEFAULT_REFLOW_TEMP_C);
-
   const t = TRANSLATIONS[locale];
+  const powerVirusW = powerVirusActive ? 300.0 : 0.0;
+  const virusDieIdx = selectedTarget.kind === 'chiplet' ? (selectedTarget.dieIndex ?? 0) : 0;
 
   const waferAnalysis = useMemo(
     () => analyzeWaferYield(nodeId, topologyId, d0PerCm2, WAFER_SEEDS[waferSeedIdx]),
@@ -143,9 +176,12 @@ export const App: React.FC = () => {
         computeTdpW,
         coolingMode,
         DEFAULT_HBM4_POWER_PER_STACK_W,
-        ucieDataRate
+        ucieDataRate,
+        undefined,
+        powerVirusW,
+        virusDieIdx
       ),
-    [topologyId, computeTdpW, coolingMode, ucieDataRate]
+    [topologyId, computeTdpW, coolingMode, ucieDataRate, powerVirusW, virusDieIdx]
   );
 
   const signoffReport = useMemo(
@@ -184,12 +220,12 @@ export const App: React.FC = () => {
         nodeId,
         topologyId,
         pdnArch,
-        computeTdpW,
+        computeTdpW + powerVirusW,
         vddV,
         effectivePowerTjC,
         diDtBurst
       ),
-    [nodeId, topologyId, pdnArch, computeTdpW, vddV, effectivePowerTjC, diDtBurst]
+    [nodeId, topologyId, pdnArch, computeTdpW, powerVirusW, vddV, effectivePowerTjC, diDtBurst]
   );
 
   const highNaResult = useMemo(
@@ -205,15 +241,95 @@ export const App: React.FC = () => {
     [lithoNodeId, waferVolumeK, doseMjCm2, reticleMult, substrateType, reflowTempC]
   );
 
+  const gateCountM = useMemo(() => {
+    const topo = TOPOLOGIES[topologyId];
+    return Math.max(40, Math.min(1800, Math.round(topo.single_die_area_mm2 * 0.58)));
+  }, [topologyId]);
+
+  const rentWirelength = useMemo(
+    () => computeRentsRuleWirelength(nodeId, gateCountM, rentExponentP, 3.8, 3.2),
+    [nodeId, gateCountM, rentExponentP]
+  );
+
+  const staTiming = useMemo(
+    () =>
+      analyzeElmoreStaTiming(
+        nodeId,
+        Math.min(4800, rentWirelength.critical_net_length_um),
+        clockFreqGhz,
+        vddV,
+        effectivePowerTjC,
+        powerSignoff.selected.total_ir_drop_pct,
+        14
+      ),
+    [
+      nodeId,
+      rentWirelength.critical_net_length_um,
+      clockFreqGhz,
+      vddV,
+      effectivePowerTjC,
+      powerSignoff.selected.total_ir_drop_pct,
+    ]
+  );
+
+  const cmosPower = useMemo(
+    () =>
+      computeCmosPowerBreakdown(
+        nodeId,
+        vddV,
+        clockFreqGhz,
+        activityAlpha,
+        920.0,
+        effectivePowerTjC,
+        coolingMode
+      ),
+    [nodeId, vddV, clockFreqGhz, activityAlpha, effectivePowerTjC, coolingMode]
+  );
+
   const handleNodeChange = (nextNode: ProcessNodeId) => {
     setNodeId(nextNode);
     setD0PerCm2(PROCESS_NODES[nextNode].default_d0);
   };
 
-  const applyThermalPreset = (topo: TopologyId, tdp: number, cool: CoolingModeId) => {
-    setTopologyId(topo);
-    setComputeTdpW(tdp);
-    setCoolingMode(cool);
+  const handleSelectTopology = (nextTopo: TopologyId) => {
+    setTopologyId(nextTopo);
+    setSelectedTarget({
+      id: 'chiplet-0',
+      kind: 'chiplet',
+      label:
+        nextTopo === 'monolithic_814'
+          ? 'MONOLITHIC 814mm2'
+          : nextTopo === 'dual_410'
+            ? 'CHIPLET-N (410mm2)'
+            : 'CHIPLET-NW (205mm2)',
+      dieIndex: 0,
+      cellCoord: nextTopo === 'monolithic_814' ? [7, 7] : [4, 4],
+    });
+  };
+
+  const handleChangeCameraPreset = (preset: StageCameraPresetId) => {
+    setCameraPreset(preset);
+    if (preset === 'coldplate_cutaway') {
+      setColdplateCutaway(true);
+    }
+  };
+
+  const handleTogglePowerVirus = () => {
+    setPowerVirusActive((prev) => {
+      const next = !prev;
+      if (next && inspectionMode === 'floorplan') {
+        setInspectionMode('thermal_ir');
+      }
+      return next;
+    });
+  };
+
+  const openDeepLab = (section: DeepLabSectionId, scroll = false) => {
+    setDeepMounted(true);
+    setDeepSection(section);
+    if (scroll) {
+      deepAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   };
 
   const applyPowerPreset = (preset: 'fspdn_fail' | 'powervia_pass' | 'em_stress') => {
@@ -230,7 +346,7 @@ export const App: React.FC = () => {
       setVddV(0.75);
       setDiDtBurst(1.0);
       setCoolingMode('two_phase_immersion');
-      setTopologyId('quad_205');
+      handleSelectTopology('quad_205');
       setSyncFeaTj(true);
     } else {
       setPdnArch('bspdn_powervia');
@@ -267,498 +383,557 @@ export const App: React.FC = () => {
     }
   };
 
-  const verdictClass =
-    signoffReport.signoff_verdict === 'SIGNOFF_PASS'
-      ? 'verdict-pass'
-      : signoffReport.signoff_verdict === 'CONDITIONAL_WARNING'
-        ? 'verdict-warn'
-        : 'verdict-fail';
+  const dieTreeItems: SelectedStageTarget[] = useMemo(() => {
+    if (topologyId === 'monolithic_814') {
+      return [
+        { id: 'chiplet-0', kind: 'chiplet', label: 'MONO 814mm2', dieIndex: 0, cellCoord: [7, 7] },
+      ];
+    }
+    if (topologyId === 'dual_410') {
+      return [
+        { id: 'chiplet-0', kind: 'chiplet', label: 'DIE-N 410mm2', dieIndex: 0, cellCoord: [4, 7] },
+        { id: 'chiplet-1', kind: 'chiplet', label: 'DIE-S 410mm2', dieIndex: 1, cellCoord: [11, 7] },
+        { id: 'ucie-0', kind: 'ucie', label: 'UCIE-LSI-NS' },
+      ];
+    }
+    return [
+      { id: 'chiplet-0', kind: 'chiplet', label: 'DIE-NW 205mm2', dieIndex: 0, cellCoord: [4, 4] },
+      { id: 'chiplet-1', kind: 'chiplet', label: 'DIE-NE 205mm2', dieIndex: 1, cellCoord: [4, 10] },
+      { id: 'chiplet-2', kind: 'chiplet', label: 'DIE-SW 205mm2', dieIndex: 2, cellCoord: [11, 4] },
+      { id: 'chiplet-3', kind: 'chiplet', label: 'DIE-SE 205mm2', dieIndex: 3, cellCoord: [11, 10] },
+      { id: 'ucie-0', kind: 'ucie', label: 'UCIE-LSI-N' },
+    ];
+  }, [topologyId]);
 
-  const { telemetry, power_breakdown: pb, solver_convergence: conv } = thermalResult;
+  const { telemetry } = thermalResult;
+  const verdictClass = telemetry.thermal_throttling_tripped
+    ? 'verdict-fail'
+    : telemetry.hbm4_refresh_penalty_active
+      ? 'verdict-warn'
+      : 'verdict-pass';
+  const verdictText = telemetry.thermal_throttling_tripped
+    ? 'THERMAL FAIL'
+    : telemetry.hbm4_refresh_penalty_active
+      ? 'HBM 2x WARN'
+      : 'SIGNOFF PASS';
+
+  const cockpitClass = [
+    'cockpit-grid',
+    leftCollapsed ? 'left-collapsed' : '',
+    rightCollapsed ? 'right-collapsed' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
-    <div className="app-shell">
-      {/* Top Architectural Header */}
-      <header className="top-header">
-        <div className="brand-row">
-          <div className="brand-block">
-            <span className="brand-kicker">{t.brandKicker}</span>
-            <h1 className="brand-title">{t.brandTitle}</h1>
+    <div className="cleanroom-shell">
+      {/* Compact Single-Row ISO-1 Cleanroom Top Bar */}
+      <header className="studio-topbar">
+        <div className="topbar-brand">
+          <span className="brand-mark" aria-hidden="true">
+            Si
+          </span>
+          <div className="brand-copy">
+            <span className="brand-name">SYNTH-CHIP-SILICON</span>
+            <span className="brand-tag mono">v4.0 ISO-1 CLEANROOM</span>
           </div>
-
-          <div className="header-utility-row">
-            <button
-              type="button"
-              className={`shortcut-trigger-btn mono ${showShortcuts ? 'active' : ''}`}
-              aria-expanded={showShortcuts}
-              aria-label={t.shortcutsTitle}
-              onClick={() => setShowShortcuts((v) => !v)}
-              title="?"
-            >
-              <span className="shortcut-kbd">?</span>
-              <span>{t.shortcutsBtn}</span>
-            </button>
-
-            <div className="lang-toggle-group" role="group" aria-label={t.langToggleLabel}>
-              <button
-                type="button"
-                className={`lang-btn ${locale === 'en' ? 'active' : ''}`}
-                aria-pressed={locale === 'en'}
-                onClick={() => setLocale('en')}
-              >
-                EN
-              </button>
-              <button
-                type="button"
-                className={`lang-btn ${locale === 'vi' ? 'active' : ''}`}
-                aria-pressed={locale === 'vi'}
-                onClick={() => setLocale('vi')}
-              >
-                VI
-              </button>
-            </div>
-          </div>
+          <span className="twin-pill mono">{t.twinBadge}</span>
         </div>
 
-        <div className="header-status-strip">
-          <div className="telemetry-pill">
-            <span className="label">{t.pillNode}</span>
-            <span className="value text-euv">{PROCESS_NODES[nodeId].label}</span>
-          </div>
-          <div className="telemetry-pill">
-            <span className="label">{t.pillTjMax}</span>
+        <div className="topbar-kpis mono">
+          <div className="top-metric">
+            <span className="m-k">{t.pillTjMax}</span>
             <span
-              className={`value ${
+              className={`m-v ${
                 telemetry.thermal_throttling_tripped
                   ? 'text-crimson'
                   : telemetry.tj_max_c > 90
-                    ? 'text-copper'
+                    ? 'text-amber'
                     : 'text-emerald'
               }`}
             >
-              {telemetry.tj_max_c.toFixed(1)} C
+              {telemetry.tj_max_c.toFixed(1)}C
             </span>
           </div>
-          <div className="telemetry-pill">
-            <span className="label">{t.pillHbm4Max}</span>
+          <div className="top-metric">
+            <span className="m-k">{t.pillHbm4Max}</span>
             <span
-              className={`value ${
-                telemetry.hbm4_refresh_penalty_active ? 'text-copper' : 'text-cyan'
-              }`}
+              className={`m-v ${telemetry.hbm4_refresh_penalty_active ? 'text-amber' : 'text-cyan'}`}
             >
-              {telemetry.hbm4_max_c.toFixed(1)} C
+              {telemetry.hbm4_max_c.toFixed(1)}C
             </span>
           </div>
-          <div className="telemetry-pill">
-            <span className="label">{t.pillPkgSavings}</span>
-            <span className="value text-emerald">
-              -{waferAnalysis.quad_disaggregation_savings_pct.toFixed(1)}%
+          <div className="top-metric">
+            <span className="m-k">WNS</span>
+            <span className={`m-v ${staTiming.timing_met ? 'text-emerald' : 'text-crimson'}`}>
+              {staTiming.wns_ps.toFixed(1)}ps
             </span>
           </div>
-          <div className="telemetry-pill">
-            <span className="label">{t.pillIrDrop}</span>
+          <div className="top-metric">
+            <span className="m-k">{t.pillIrDrop}</span>
             <span
-              className={`value ${
-                powerSignoff.selected.timing_closure_violated ? 'text-crimson' : 'text-cyan'
-              }`}
+              className={`m-v ${powerSignoff.selected.timing_closure_violated ? 'text-crimson' : 'text-cyan'}`}
             >
               {powerSignoff.selected.total_ir_drop_pct.toFixed(2)}%
             </span>
           </div>
-          <span className={`verdict-badge ${verdictClass}`}>{signoffReport.signoff_verdict}</span>
+          <div className="top-metric">
+            <span className="m-k">4x FINOPS</span>
+            <span className="m-v text-emerald">
+              -{waferAnalysis.quad_disaggregation_savings_pct.toFixed(1)}%
+            </span>
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          <span className={`verdict-badge ${verdictClass}`}>{verdictText}</span>
+          <button
+            type="button"
+            className={`util-btn mono ${showShortcuts ? 'active' : ''}`}
+            aria-expanded={showShortcuts}
+            onClick={() => setShowShortcuts((v) => !v)}
+          >
+            {t.shortcutsBtn} (?)
+          </button>
+          <div className="lang-toggle-group" role="group" aria-label={t.langToggleLabel}>
+            <button
+              type="button"
+              className={`lang-btn ${locale === 'en' ? 'active' : ''}`}
+              aria-pressed={locale === 'en'}
+              onClick={() => setLocale('en')}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              className={`lang-btn ${locale === 'vi' ? 'active' : ''}`}
+              aria-pressed={locale === 'vi'}
+              onClick={() => setLocale('vi')}
+            >
+              VI
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* 5 Workbench Tabs */}
-      <nav className="tab-bar" aria-label="EDA Studio Workbenches">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'thermal' ? 'active' : ''}`}
-          onClick={() => setActiveTab('thermal')}
-        >
-          <span className="tab-title">{t.tab01Title}</span>
-          <span className="tab-subtag">{t.tab01Sub}</span>
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'wafer' ? 'active' : ''}`}
-          onClick={() => setActiveTab('wafer')}
-        >
-          <span className="tab-title">{t.tab02Title}</span>
-          <span className="tab-subtag">{t.tab02Sub}</span>
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'ucie' ? 'active' : ''}`}
-          onClick={() => setActiveTab('ucie')}
-        >
-          <span className="tab-title">{t.tab03Title}</span>
-          <span className="tab-subtag">{t.tab03Sub}</span>
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'power' ? 'active' : ''}`}
-          onClick={() => setActiveTab('power')}
-        >
-          <span className="tab-title">{t.tab04Title}</span>
-          <span className="tab-subtag">{t.tab04Sub}</span>
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'highna' ? 'active' : ''}`}
-          onClick={() => setActiveTab('highna')}
-        >
-          <span className="tab-title">{t.tab05Title}</span>
-          <span className="tab-subtag">{t.tab05Sub}</span>
-        </button>
-      </nav>
-
-      {/* TAB 01: 3D COWOS CHIPLET PACKAGE & THERMAL FEA */}
-      {activeTab === 'thermal' && (
-        <main className="workbench-grid-main">
-          <section className="panel">
-            <div className="panel-header">
-              <h2 className="panel-title">{t.panel3dTitle}</h2>
-              <span className="panel-meta">
-                {TOPOLOGIES[topologyId].label} | {COOLING_MODES[coolingMode].short_label} |{' '}
-                {pb.total_package_power_w.toFixed(0)}W {t.totalSuffix}
-              </span>
-            </div>
-
-            <Suspense
-              fallback={
-                <LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} compact />
-              }
+      {/* Persistent Above-the-Fold A2 3D Cockpit (Hero Canvas >= 63% x 648px) */}
+      <main className={cockpitClass}>
+        {/* Left Navigation & 3D Silicon Hierarchy Rail (Zero-Ellipsis EN/VI) */}
+        <aside className="rail-panel rail-left" aria-label="Silicon Package Tree">
+          <div className="rail-head">
+            <span className="rail-title mono">{t.railTopologyTitle}</span>
+            <button
+              type="button"
+              className="rail-collapse-btn mono"
+              aria-label="Toggle Left Rail"
+              onClick={() => setLeftCollapsed((v) => !v)}
             >
-              <CowosPackage3D
-                thermal={thermalResult}
-                topologyId={topologyId}
-                onSelectTopology={setTopologyId}
-                paused={simPaused}
-                onTogglePause={() => setSimPaused((v) => !v)}
-                resetSignal={cameraResetSeq}
-                onResetCamera={() => setCameraResetSeq((n) => n + 1)}
-                t={t}
-              />
-            </Suspense>
+              {leftCollapsed ? '>' : '<'}
+            </button>
+          </div>
 
-            <div className="panel-body">
-              <div className="kpi-grid">
-                <div className="kpi-card">
-                  <span className="kpi-label">{t.kpiTjMax}</span>
-                  <span
-                    className={`kpi-value ${
-                      telemetry.thermal_throttling_tripped ? 'text-crimson' : 'text-emerald'
-                    }`}
-                  >
-                    {telemetry.tj_max_c.toFixed(1)} C
-                  </span>
-                  <span className="kpi-sub">
-                    {t.marginLabel}:{' '}
-                    {telemetry.thermal_margin_c >= 0
-                      ? `+${telemetry.thermal_margin_c.toFixed(1)}C`
-                      : `${telemetry.thermal_margin_c.toFixed(1)}C`}{' '}
-                    vs 105C
-                  </span>
-                </div>
-
-                <div className="kpi-card">
-                  <span className="kpi-label">{t.kpiHbm4Temp}</span>
-                  <span
-                    className={`kpi-value ${
-                      telemetry.hbm4_refresh_penalty_active ? 'text-copper' : 'text-cyan'
-                    }`}
-                  >
-                    {telemetry.hbm4_max_c.toFixed(1)} C
-                  </span>
-                  <span className="kpi-sub">
-                    {t.refreshLabel}: {telemetry.hbm4_refresh_rate_multiplier.toFixed(0)}x (
-                    {t.limitLabel} 85C)
-                  </span>
-                </div>
-
-                <div className="kpi-card">
-                  <span className="kpi-label">{t.kpiTotalPower}</span>
-                  <span className="kpi-value text-euv">
-                    {pb.total_package_power_w.toFixed(0)} W
-                  </span>
-                  <span className="kpi-sub">
-                    {pb.compute_tdp_w.toFixed(0)}W {t.logicLabel} + {pb.hbm4_total_w.toFixed(0)}W
-                    HBM4 + {pb.ucie_bridges_w.toFixed(1)}W UCIE
-                  </span>
-                </div>
-
-                <div className="kpi-card">
-                  <span className="kpi-label">{t.kpiHeatFlux}</span>
-                  <span className="kpi-value text-copper">
-                    {pb.compute_power_density_w_cm2.toFixed(1)}
-                  </span>
-                  <span className="kpi-sub">
-                    W/cm2 | {conv.iterations} {t.sorItersLabel} (ERR{' '}
-                    {conv.energy_balance_error_w.toExponential(1)}W)
-                  </span>
+          {!leftCollapsed && (
+            <div className="rail-body">
+              <div className="rail-section">
+                <div className="rail-btn-stack">
+                  {(
+                    [
+                      ['quad_205', '4x 205mm2'],
+                      ['dual_410', '2x 410mm2'],
+                      ['monolithic_814', 'Mono 814mm2'],
+                    ] as const
+                  ).map(([tid, label]) => (
+                    <button
+                      key={tid}
+                      type="button"
+                      className={`rail-item-btn mono ${topologyId === tid ? 'active' : ''}`}
+                      onClick={() => handleSelectTopology(tid)}
+                    >
+                      <span>{label}</span>
+                      <span className="rail-tag">
+                        {waferAnalysis.comparisons[tid].gross_dies_per_wafer} DPW
+                      </span>
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              {telemetry.thermal_throttling_tripped && (
-                <div className="alarm-banner alarm-crimson">
-                  <strong>
-                    {t.alarmThrottleTitle} // TJ_MAX = {telemetry.tj_max_c.toFixed(2)} C &gt; 105.0
-                    C
-                  </strong>
-                  <span>{t.alarmThrottleDesc}</span>
+              <div className="rail-section">
+                <div className="rail-subhead mono">FOUNDRY NODE</div>
+                <div className="node-row">
+                  {(
+                    [
+                      ['5nm_finfet', '5nm'],
+                      ['3nm_gaa', '3nm'],
+                      ['2nm_gaa', '2nm'],
+                    ] as const
+                  ).map(([nid, lbl]) => (
+                    <button
+                      key={nid}
+                      type="button"
+                      className={`mini-chip-btn mono ${nodeId === nid ? 'active' : ''}`}
+                      onClick={() => handleNodeChange(nid)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
                 </div>
-              )}
+              </div>
 
-              {telemetry.hbm4_refresh_penalty_active && (
-                <div className="alarm-banner alarm-copper">
-                  <strong>
-                    {t.alarmHbmTitle} ({telemetry.hbm4_max_c.toFixed(2)} C)
-                  </strong>
-                  <span>
-                    {t.alarmHbmDesc} (-{telemetry.hbm4_bandwidth_derating_pct.toFixed(1)}% BW)
-                  </span>
+              <div className="rail-section">
+                <div className="rail-subhead mono">{t.railDieTreeTitle}</div>
+                <div className="rail-btn-stack">
+                  {dieTreeItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`rail-item-btn mono ${selectedTarget.id === item.id ? 'active-copper' : ''}`}
+                      onClick={() => setSelectedTarget(item)}
+                    >
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`rail-item-btn mono ${selectedTarget.id === 'HBM4_W1' ? 'active-copper' : ''}`}
+                    onClick={() =>
+                      setSelectedTarget({ id: 'HBM4_W1', kind: 'hbm4', label: 'HBM4_W1' })
+                    }
+                  >
+                    <span>HBM4_W1</span>
+                    <span className="rail-tag">{telemetry.hbm4_max_c.toFixed(0)}C</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`rail-item-btn mono ${selectedTarget.id === 'wafer-300mm' ? 'active-copper' : ''}`}
+                    onClick={() =>
+                      setSelectedTarget({
+                        id: 'wafer-300mm',
+                        kind: 'wafer',
+                        label: '300mm EUV Wafer',
+                      })
+                    }
+                  >
+                    <span>300mm Wafer</span>
+                    <span className="rail-tag">0.55NA</span>
+                  </button>
                 </div>
-              )}
+              </div>
 
-              {!telemetry.thermal_throttling_tripped && !telemetry.hbm4_refresh_penalty_active && (
-                <div className="alarm-banner alarm-emerald">
-                  <strong>
-                    {t.alarmClearTitle} // TJ_MAX {telemetry.tj_max_c.toFixed(2)} C | HBM4_MAX{' '}
-                    {telemetry.hbm4_max_c.toFixed(2)} C
-                  </strong>
-                  <span>{t.alarmClearDesc}</span>
+              <div className="rail-section">
+                <div className="rail-subhead mono">{t.railLabsTitle}</div>
+                <div className="rail-btn-stack">
+                  {(
+                    [
+                      ['sta_thermal', t.labStaThermal],
+                      ['wafer_finops', t.labWaferFinops],
+                      ['bspdn_em', t.labBspdnEm],
+                      ['highna_warpage', t.labHighNaWarp],
+                      ['ucie_export', t.labUcieExport],
+                    ] as const
+                  ).map(([sec, label]) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      className={`rail-item-btn mono ${deepSection === sec ? 'active' : ''}`}
+                      onClick={() => openDeepLab(sec, true)}
+                    >
+                      <span>{label}</span>
+                    </button>
+                  ))}
                 </div>
-              )}
-
-              <div className="table-scroll-wrap">
-                <table className="eda-table">
-                  <thead>
-                    <tr>
-                      <th>{t.tblCoolingArch}</th>
-                      <th className="num-right">R_TH</th>
-                      <th className="num-right">TJ_MAX</th>
-                      <th className="num-right">HBM4_MAX</th>
-                      <th className="num-right">{t.tblVerdict}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {thermalResult.cooling_comparison.map((row) => (
-                      <tr
-                        key={row.cooling_mode}
-                        className={row.cooling_mode === coolingMode ? 'row-highlight' : ''}
-                        onClick={() => setCoolingMode(row.cooling_mode)}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        <td>{row.label}</td>
-                        <td className="num-right">{row.r_th_c_per_w.toFixed(3)} C/W</td>
-                        <td
-                          className={`num-right ${
-                            row.throttling_tripped ? 'text-crimson' : 'text-emerald'
-                          }`}
-                        >
-                          {row.tj_max_c.toFixed(1)} C
-                        </td>
-                        <td
-                          className={`num-right ${
-                            row.hbm4_refresh_penalty ? 'text-copper' : 'text-cyan'
-                          }`}
-                        >
-                          {row.hbm4_max_c.toFixed(1)} C
-                        </td>
-                        <td
-                          className={`num-right ${
-                            row.throttling_tripped
-                              ? 'text-crimson'
-                              : row.hbm4_refresh_penalty
-                                ? 'text-copper'
-                                : 'text-emerald'
-                          }`}
-                        >
-                          {row.throttling_tripped
-                            ? t.verdictThrottle
-                            : row.hbm4_refresh_penalty
-                              ? t.verdictHbm2x
-                              : t.verdictPass}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
               </div>
             </div>
-          </section>
+          )}
+        </aside>
 
-          <aside className="side-column">
-            <section className="panel">
-              <div className="panel-header">
-                <h2 className="panel-title">{t.panelControlDeck}</h2>
-                <span className="panel-meta">T_AMB: 25.0 C</span>
-              </div>
-
-              <div className="panel-body">
-                <div className="control-group">
-                  <div className="control-label-row">
-                    <span>{t.ctrlFloorplanTopo}</span>
-                    <span className="control-val">
-                      {TOPOLOGIES[topologyId].total_silicon_area_mm2} mm2
-                    </span>
-                  </div>
-                  <div className="segmented-row">
-                    {(['monolithic_814', 'dual_410', 'quad_205'] as TopologyId[]).map((tid) => (
-                      <button
-                        key={tid}
-                        type="button"
-                        className={`seg-btn ${topologyId === tid ? 'active-euv' : ''}`}
-                        onClick={() => setTopologyId(tid)}
-                      >
-                        {TOPOLOGIES[tid].label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="control-group">
-                  <div className="control-label-row">
-                    <span>{t.ctrlComputeTdp}</span>
-                    <span className="control-val">{computeTdpW} W</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={300}
-                    max={1200}
-                    step={25}
-                    value={computeTdpW}
-                    onChange={(e) => setComputeTdpW(Number(e.target.value))}
-                    className="eda-slider"
-                    aria-label="Compute Chiplet TDP Watts"
-                  />
-                  <div className="slider-ticks mono">
-                    <span>300W (PCIe)</span>
-                    <span>700W (SXM)</span>
-                    <span>1000W (RACK)</span>
-                    <span>1200W (NEXT)</span>
-                  </div>
-                </div>
-
-                <div className="control-group">
-                  <div className="control-label-row">
-                    <span>{t.ctrlCoolingArch}</span>
-                    <span className="control-val">
-                      R_TH = {COOLING_MODES[coolingMode].r_th_c_per_w} C/W
-                    </span>
-                  </div>
-                  <div className="segmented-row">
-                    {(
-                      ['air_heatsink', 'liquid_coldplate', 'two_phase_immersion'] as CoolingModeId[]
-                    ).map((cid) => (
-                      <button
-                        key={cid}
-                        type="button"
-                        className={`seg-btn ${coolingMode === cid ? 'active' : ''}`}
-                        onClick={() => setCoolingMode(cid)}
-                      >
-                        {COOLING_MODES[cid].short_label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="control-group">
-                  <div className="control-label-row">
-                    <span>{t.ctrlQuickScenarios}</span>
-                    <span className="panel-meta">1-CLICK</span>
-                  </div>
-                  <div className="segmented-row">
-                    <button
-                      type="button"
-                      className="seg-btn"
-                      onClick={() => applyThermalPreset('quad_205', 700, 'liquid_coldplate')}
-                    >
-                      700W LIQUID
-                    </button>
-                    <button
-                      type="button"
-                      className="seg-btn"
-                      onClick={() => applyThermalPreset('monolithic_814', 1000, 'air_heatsink')}
-                    >
-                      1000W AIR TRIP
-                    </button>
-                    <button
-                      type="button"
-                      className="seg-btn"
-                      onClick={() => applyThermalPreset('quad_205', 1200, 'two_phase_immersion')}
-                    >
-                      1200W IMMERSION
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <section className="panel">
-              <div className="panel-header">
-                <h2 className="panel-title">{t.panelHeatmapTitle}</h2>
-                <span className="panel-meta">4.0mm / CELL</span>
-              </div>
-              <div className="panel-body">
-                <ThermalHeatmap2D thermal={thermalResult} t={t} />
-              </div>
-            </section>
-          </aside>
-        </main>
-      )}
-
-      {/* TAB 02: 300MM WAFER YIELD & DISAGGREGATION FINOPS (LAZY) */}
-      {activeTab === 'wafer' && (
-        <main>
+        {/* Center Persistent 3D Cleanroom Hero Viewport */}
+        <section className="stage-center-pane">
           <Suspense
-            fallback={<LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
+            fallback={<StageSkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
           >
-            <WaferYieldPanel
+            <SiliconCleanroomStage3D
+              thermal={thermalResult}
+              wafer={waferAnalysis}
+              powerSignoff={powerSignoff}
+              highNa={highNaResult}
+              staTiming={staTiming}
+              topologyId={topologyId}
+              coolingMode={coolingMode}
+              inspectionMode={inspectionMode}
+              cameraPreset={cameraPreset}
+              coldplateCutaway={coldplateCutaway}
+              powerVirusActive={powerVirusActive}
+              selectedTarget={selectedTarget}
+              paused={simPaused}
+              resetSignal={cameraResetSeq}
+              onChangeInspectionMode={setInspectionMode}
+              onChangeCameraPreset={handleChangeCameraPreset}
+              onToggleColdplateCutaway={() => setColdplateCutaway((v) => !v)}
+              onTogglePowerVirus={handleTogglePowerVirus}
+              onSelectTarget={setSelectedTarget}
+              onTogglePause={() => setSimPaused((v) => !v)}
+              onResetCamera={() => {
+                setCameraPreset('cowos_iso');
+                setCameraResetSeq((n) => n + 1);
+              }}
+              t={t}
+            />
+          </Suspense>
+        </section>
+
+        {/* Right Hardware Inspector & Live Control Rail */}
+        <aside className="rail-panel rail-right" aria-label="Hardware Inspector">
+          <div className="rail-head">
+            <span className="rail-title mono">{t.railInspectorTitle}</span>
+            <button
+              type="button"
+              className="rail-collapse-btn mono"
+              aria-label="Toggle Right Rail"
+              onClick={() => setRightCollapsed((v) => !v)}
+            >
+              {rightCollapsed ? '<' : '>'}
+            </button>
+          </div>
+
+          {!rightCollapsed && (
+            <div className="rail-body">
+              {/* Inspected 3D Component Live Telemetry */}
+              <div className="inspector-card">
+                <div className="inspector-head mono">
+                  <span className="text-amber">{selectedTarget.label}</span>
+                  <span className={powerVirusActive ? 'text-crimson' : 'text-emerald'}>
+                    {powerVirusActive ? '+300W VIRUS' : 'LIVE FEA'}
+                  </span>
+                </div>
+                <div className="inspector-grid mono">
+                  <div>
+                    <span className="ik">Peak Tj</span>
+                    <span className={`iv ${telemetry.thermal_throttling_tripped ? 'text-crimson' : 'text-emerald'}`}>
+                      {telemetry.tj_max_c.toFixed(1)} C
+                    </span>
+                  </div>
+                  <div>
+                    <span className="ik">HBM4 Max</span>
+                    <span className={`iv ${telemetry.hbm4_refresh_penalty_active ? 'text-amber' : 'text-cyan'}`}>
+                      {telemetry.hbm4_max_c.toFixed(1)} C
+                    </span>
+                  </div>
+                  <div>
+                    <span className="ik">IR-Drop</span>
+                    <span className="iv text-amber">
+                      {powerSignoff.selected.total_ir_drop_mv.toFixed(1)} mV
+                    </span>
+                  </div>
+                  <div>
+                    <span className="ik">EM MTTF</span>
+                    <span className={`iv ${powerSignoff.selected.em_10yr_passed ? 'text-emerald' : 'text-crimson'}`}>
+                      {powerSignoff.selected.em_mttf_years.toFixed(1)} yr
+                    </span>
+                  </div>
+                  <div>
+                    <span className="ik">Elmore RC</span>
+                    <span className="iv text-cyan">{staTiming.elmore_rc_delay_ps.toFixed(1)} ps</span>
+                  </div>
+                  <div>
+                    <span className="ik">CMOS Power</span>
+                    <span className="iv text-amber">{cmosPower.p_total_w.toFixed(0)} W</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Power Virus Chaos Injector & Coldplate Cutaway */}
+              <div className="rail-section">
+                <div className="dual-toggle-row">
+                  <button
+                    type="button"
+                    className={`chaos-btn mono ${powerVirusActive ? 'active-crimson' : ''}`}
+                    onClick={handleTogglePowerVirus}
+                  >
+                    {powerVirusActive ? t.btnVirusActive : t.btnVirusInject}
+                  </button>
+                  <button
+                    type="button"
+                    className={`chaos-btn mono ${coldplateCutaway ? 'active-emerald' : ''}`}
+                    onClick={() => setColdplateCutaway((v) => !v)}
+                  >
+                    {coldplateCutaway ? t.btnCutawayOn : t.btnCutawayOff}
+                  </button>
+                </div>
+              </div>
+
+              {/* Compute TDP Slider */}
+              <div className="rail-section">
+                <div className="control-label-row">
+                  <span>{t.ctrlComputeTdp}</span>
+                  <span className="control-val">{computeTdpW}W</span>
+                </div>
+                <input
+                  type="range"
+                  min={300}
+                  max={1200}
+                  step={25}
+                  value={computeTdpW}
+                  onChange={(e) => setComputeTdpW(Number(e.target.value))}
+                  className="eda-slider"
+                  aria-label="Compute Silicon TDP Watts"
+                />
+              </div>
+
+              {/* Cooling Mode */}
+              <div className="rail-section">
+                <div className="control-label-row">
+                  <span>{t.ctrlCoolingArch}</span>
+                  <span className="control-val">{COOLING_MODES[coolingMode].r_th_c_per_w} C/W</span>
+                </div>
+                <div className="node-row">
+                  {(
+                    [
+                      ['air_heatsink', 'Air'],
+                      ['liquid_coldplate', 'Liquid'],
+                      ['two_phase_immersion', 'Immersion'],
+                    ] as const
+                  ).map(([cid, lbl]) => (
+                    <button
+                      key={cid}
+                      type="button"
+                      className={`mini-chip-btn mono ${coolingMode === cid ? 'active' : ''}`}
+                      onClick={() => setCoolingMode(cid)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Core Clock & VDD */}
+              <div className="rail-section">
+                <div className="control-label-row">
+                  <span>{t.ctrlClockFreq}</span>
+                  <span className="control-val">
+                    {clockFreqGhz.toFixed(1)}GHz / {vddV.toFixed(2)}V
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={180}
+                  max={520}
+                  step={10}
+                  value={Math.round(clockFreqGhz * 100)}
+                  onChange={(e) => setClockFreqGhz(Number(e.target.value) / 100)}
+                  className="eda-slider"
+                  aria-label="Core Clock GHz"
+                />
+                <div className="node-row">
+                  {[0.65, 0.75, 0.85].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      className={`mini-chip-btn mono ${Math.abs(vddV - v) < 0.005 ? 'active' : ''}`}
+                      onClick={() => setVddV(v)}
+                    >
+                      {v.toFixed(2)}V
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Quick 1-Click EDA Scenarios */}
+              <div className="rail-section">
+                <div className="rail-subhead mono">{t.ctrlQuickScenarios}</div>
+                <div className="rail-btn-stack">
+                  <button
+                    type="button"
+                    className="rail-item-btn mono"
+                    onClick={() => {
+                      handleSelectTopology('quad_205');
+                      setComputeTdpW(1200);
+                      setCoolingMode('two_phase_immersion');
+                      setPowerVirusActive(false);
+                      setInspectionMode('floorplan');
+                    }}
+                  >
+                    <span>1200W Immersion Pass</span>
+                    <span className="rail-tag text-emerald">94.9C</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="rail-item-btn mono"
+                    onClick={() => {
+                      handleSelectTopology('monolithic_814');
+                      setComputeTdpW(1200);
+                      setCoolingMode('two_phase_immersion');
+                      setPowerVirusActive(false);
+                      setInspectionMode('thermal_ir');
+                    }}
+                  >
+                    <span>Mono 1200W Throttle</span>
+                    <span className="rail-tag text-crimson">114C</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="rail-item-btn mono"
+                    onClick={() => openDeepLab('wafer_finops', true)}
+                  >
+                    <span>Open Wafer FinOps</span>
+                    <span className="rail-tag text-amber">Lab</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </aside>
+      </main>
+
+      {/* Below-the-Fold Deep Engineering Workbench Deck (Single Lazy workbench-deep Chunk!) */}
+      <div ref={deepAnchorRef} id="deep-workbench-section" className="deep-workbench-deck">
+        <div className="deep-deck-banner">
+          <div className="deep-deck-copy">
+            <span className="brand-kicker mono">DEEP EDA ENGINEERING WORKBENCH // 6 MODULES</span>
+            <h2 className="deep-deck-title">
+              Rent&apos;s Rule, Elmore STA, 300mm Wafer FinOps, BSPDN EM &amp; High-NA EUV Warpage
+            </h2>
+          </div>
+          {!deepMounted && (
+            <button
+              type="button"
+              className="action-btn mono"
+              onClick={() => setDeepMounted(true)}
+            >
+              OPEN WORKBENCH LAB
+            </button>
+          )}
+        </div>
+
+        {deepMounted ? (
+          <Suspense
+            fallback={<StageSkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
+          >
+            <WorkbenchDeepLab
+              activeSection={deepSection}
+              onSelectSection={setDeepSection}
+              thermal={thermalResult}
               waferAnalysis={waferAnalysis}
+              signoffReport={signoffReport}
+              powerSignoff={powerSignoff}
+              highNaResult={highNaResult}
+              rentWirelength={rentWirelength}
+              staTiming={staTiming}
+              cmosPower={cmosPower}
               nodeId={nodeId}
               onChangeNode={handleNodeChange}
               topologyId={topologyId}
-              onSelectTopology={setTopologyId}
+              onSelectTopology={handleSelectTopology}
               d0PerCm2={d0PerCm2}
               onChangeD0={setD0PerCm2}
               waferSeedIdx={waferSeedIdx}
               onCycleSeed={() => setWaferSeedIdx((i) => (i + 1) % WAFER_SEEDS.length)}
-              t={t}
-            />
-          </Suspense>
-        </main>
-      )}
-
-      {/* TAB 03: UCIE 2.0 INTERCONNECT & DEF FLOORPLAN EXPORT (LAZY) */}
-      {activeTab === 'ucie' && (
-        <main>
-          <Suspense
-            fallback={<LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
-          >
-            <UcieDefExportPanel
-              signoff={signoffReport}
               ucieTier={ucieTier}
               onSelectUcieTier={setUcieTier}
               ucieDataRate={ucieDataRate}
               onChangeUcieDataRate={setUcieDataRate}
               ucieUtilization={ucieUtilization}
               onChangeUcieUtilization={setUcieUtilization}
-              t={t}
-            />
-          </Suspense>
-        </main>
-      )}
-
-      {/* TAB 04: IR-DROP POWER DELIVERY (BSPDN) & EM SIGN-OFF (LAZY) */}
-      {activeTab === 'power' && (
-        <main>
-          <Suspense
-            fallback={<LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
-          >
-            <BspdnPowerEmPanel
-              powerSignoff={powerSignoff}
               pdnArch={pdnArch}
               onSelectPdnArch={setPdnArch}
               vddV={vddV}
@@ -767,26 +942,11 @@ export const App: React.FC = () => {
               onChangeComputeTdpW={setComputeTdpW}
               syncFeaTj={syncFeaTj}
               onToggleSyncFeaTj={setSyncFeaTj}
-              feaTjMaxC={thermalResult.telemetry.tj_max_c}
               manualTjC={manualTjC}
               onChangeManualTjC={setManualTjC}
               diDtBurst={diDtBurst}
               onChangeDiDtBurst={setDiDtBurst}
-              onApplyPreset={applyPowerPreset}
-              t={t}
-            />
-          </Suspense>
-        </main>
-      )}
-
-      {/* TAB 05: HIGH-NA EUV (0.55 NA) & COWOS-L CTE WARPAGE (LAZY) */}
-      {activeTab === 'highna' && (
-        <main>
-          <Suspense
-            fallback={<LithographySkeleton title={t.skeletonLoading} subtitle={t.skeletonSub} />}
-          >
-            <HighNaWarpagePanel
-              result={highNaResult}
+              onApplyPowerPreset={applyPowerPreset}
               lithoNodeId={lithoNodeId}
               onSelectLithoNode={setLithoNodeId}
               waferVolumeK={waferVolumeK}
@@ -799,60 +959,110 @@ export const App: React.FC = () => {
               onSelectSubstrate={setSubstrateType}
               reflowTempC={reflowTempC}
               onChangeReflowTempC={setReflowTempC}
-              onApplyPreset={applyHighNaPreset}
+              onApplyHighNaPreset={applyHighNaPreset}
+              clockFreqGhz={clockFreqGhz}
+              onChangeClockFreqGhz={setClockFreqGhz}
+              rentExponentP={rentExponentP}
+              onChangeRentExponentP={setRentExponentP}
+              activityAlpha={activityAlpha}
+              onChangeActivityAlpha={setActivityAlpha}
               t={t}
             />
           </Suspense>
-        </main>
+        ) : (
+          <div className="deep-deferred-preview">
+            <div className="kpi-grid">
+              <div className="kpi-card">
+                <span className="kpi-label">{t.kpiRentWire}</span>
+                <span className="kpi-value text-amber">
+                  {rentWirelength.avg_wirelength_um.toFixed(2)} um
+                </span>
+                <span className="kpi-sub">
+                  {rentWirelength.total_wirelength_km.toFixed(2)} km total BEOL
+                </span>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-label">{t.kpiElmoreWns}</span>
+                <span className={`kpi-value ${staTiming.timing_met ? 'text-emerald' : 'text-crimson'}`}>
+                  {staTiming.wns_ps.toFixed(1)} ps
+                </span>
+                <span className="kpi-sub">
+                  TNS {staTiming.tns_ps.toFixed(1)} ps | Fmax {staTiming.fmax_ghz.toFixed(2)} GHz
+                </span>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-label">{t.kpiCmosPower}</span>
+                <span className="kpi-value text-cyan">{cmosPower.p_total_w.toFixed(1)} W</span>
+                <span className="kpi-sub">
+                  Dyn {cmosPower.p_dynamic_w.toFixed(0)}W + Leak {cmosPower.p_leakage_w.toFixed(0)}W
+                </span>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-label">{t.kpiReflowWarpage}</span>
+                <span
+                  className={`kpi-value ${highNaResult.warpage_summary.cold_joint_nwo_risk ? 'text-crimson' : 'text-emerald'}`}
+                >
+                  {highNaResult.warpage_summary.selected_warpage_um.toFixed(1)} um
+                </span>
+                <span className="kpi-sub">
+                  Glass TGV: {highNaResult.warpage_summary.glass_core_warpage_um.toFixed(1)} um
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Keyboard Shortcuts Modal (Mounted strictly on-demand!) */}
+      {showShortcuts && (
+        <div
+          className="shortcut-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.shortcutsTitle}
+          onClick={() => setShowShortcuts(false)}
+        >
+          <div className="shortcut-card scroll-contain" onClick={(e) => e.stopPropagation()}>
+            <div className="shortcut-card-header">
+              <span className="mono shortcut-card-title">{t.shortcutsTitle}</span>
+              <button
+                type="button"
+                className="stage-hud-btn"
+                onClick={() => setShowShortcuts(false)}
+              >
+                {t.shortcutClose}
+              </button>
+            </div>
+            <div className="shortcut-list mono">
+              <div className="shortcut-row">
+                <kbd>1 - 5</kbd>
+                <span>{t.shortcutTabs}</span>
+              </div>
+              <div className="shortcut-row">
+                <kbd>Space</kbd>
+                <span>{t.shortcutPlayPause}</span>
+              </div>
+              <div className="shortcut-row">
+                <kbd>R</kbd>
+                <span>{t.shortcutResetCam}</span>
+              </div>
+              <div className="shortcut-row">
+                <kbd>L</kbd>
+                <span>{t.shortcutLocale}</span>
+              </div>
+              <div className="shortcut-row">
+                <kbd>?</kbd>
+                <span>{t.shortcutLegend}</span>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
-      <footer className="footer-strip">
+      <footer className="studio-footer mono">
         <span>{t.footerLeft}</span>
         <span>{t.footerRight}</span>
       </footer>
-
-      {showShortcuts && (
-        <aside
-          className="shortcut-legend-popover"
-          role="dialog"
-          aria-label={t.shortcutsTitle}
-          data-testid="shortcut-legend"
-        >
-          <div className="shortcut-legend-head">
-            <span className="mono">{t.shortcutsTitle}</span>
-            <button
-              type="button"
-              className="shortcut-close-btn mono"
-              onClick={() => setShowShortcuts(false)}
-              aria-label={t.shortcutClose}
-            >
-              ESC
-            </button>
-          </div>
-          <ul className="shortcut-legend-list">
-            <li>
-              <kbd className="shortcut-kbd">1-5</kbd>
-              <span>{t.shortcutTabs}</span>
-            </li>
-            <li>
-              <kbd className="shortcut-kbd">Space</kbd>
-              <span>{t.shortcutPlayPause}</span>
-            </li>
-            <li>
-              <kbd className="shortcut-kbd">R</kbd>
-              <span>{t.shortcutResetCam}</span>
-            </li>
-            <li>
-              <kbd className="shortcut-kbd">L</kbd>
-              <span>{t.shortcutLocale}</span>
-            </li>
-            <li>
-              <kbd className="shortcut-kbd">?</kbd>
-              <span>{t.shortcutLegend}</span>
-            </li>
-          </ul>
-        </aside>
-      )}
     </div>
   );
 };

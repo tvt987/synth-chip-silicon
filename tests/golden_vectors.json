@@ -1,0 +1,338 @@
+{
+  "schema": "synth-chip-silicon.golden-vectors.wave11.v1",
+  "wafer_yield": [
+    {
+      "id": "wafer_3nm_d0_0p20",
+      "inputs": {
+        "node_id": "3nm_gaa",
+        "topology_id": "quad_205",
+        "d0_per_cm2": 0.2,
+        "seed": 42031337
+      },
+      "expected": {
+        "monolithic_dpw": 65,
+        "quad_dpw": 294,
+        "quad_savings_pct": 48.71,
+        "mono_nb_yield": 0.28543,
+        "mono_murphy_yield": 0.2437,
+        "mono_poisson_yield": 0.19632,
+        "quad_nb_yield": 0.6841,
+        "quad_murphy_yield": 0.673,
+        "quad_pkg_cost_usd": 689.96,
+        "mono_pkg_cost_usd": 1345.12
+      }
+    },
+    {
+      "id": "wafer_2nm_d0_0p24",
+      "inputs": {
+        "node_id": "2nm_gaa",
+        "topology_id": "quad_205",
+        "d0_per_cm2": 0.24,
+        "seed": 42031337
+      },
+      "expected": {
+        "monolithic_dpw": 65,
+        "quad_dpw": 294,
+        "quad_savings_pct": 55.15,
+        "quad_nb_yield": 0.64145,
+        "quad_murphy_yield": 0.62384,
+        "quad_pkg_cost_usd": 837.4
+      }
+    }
+  ],
+  "thermal_fea": [
+    {
+      "id": "immersion_1200w_monolithic_fail",
+      "inputs": {
+        "topology_id": "monolithic_814",
+        "compute_tdp_w": 1200.0,
+        "cooling_mode": "two_phase_immersion",
+        "power_virus_w": 0.0
+      },
+      "expected": {
+        "tj_max_c": 113.99,
+        "hbm4_max_c": 72.72,
+        "thermal_throttling_tripped": true,
+        "energy_balance_error_max_w": 0.001
+      }
+    },
+    {
+      "id": "immersion_1200w_quad_pass",
+      "inputs": {
+        "topology_id": "quad_205",
+        "compute_tdp_w": 1200.0,
+        "cooling_mode": "two_phase_immersion",
+        "power_virus_w": 0.0
+      },
+      "expected": {
+        "tj_max_c": 94.88,
+        "hbm4_max_c": 79.0,
+        "thermal_throttling_tripped": false,
+        "energy_balance_error_max_w": 0.001
+      }
+    },
+    {
+      "id": "liquid_700w_quad_nominal",
+      "inputs": {
+        "topology_id": "quad_205",
+        "compute_tdp_w": 700.0,
+        "cooling_mode": "liquid_coldplate",
+        "power_virus_w": 0.0
+      },
+      "expected": {
+        "tj_max_c": 97.97,
+        "hbm4_max_c": 93.04,
+        "thermal_throttling_tripped": false,
+        "energy_balance_error_max_w": 0.001
+      }
+    },
+    {
+      "id": "liquid_700w_quad_power_virus_300w",
+      "inputs": {
+        "topology_id": "quad_205",
+        "compute_tdp_w": 700.0,
+        "cooling_mode": "liquid_coldplate",
+        "power_virus_w": 300.0,
+        "power_virus_die_idx": 0
+      },
+      "expected": {
+        "tj_max_c": 182.17,
+        "hbm4_max_c": 132.86,
+        "thermal_throttling_tripped": true,
+        "total_package_power_w": 1314.92,
+        "energy_balance_error_max_w": 0.001
+      }
+    }
+  ],
+  "ucie_interconnect": [
+    {
+      "id": "ucie_quad_cowos_32gts",
+      "inputs": {
+        "topology_id": "quad_205",
+        "package_tier": "advanced_cowos_l",
+        "data_rate_gt_s": 32.0,
+        "utilization_factor": 0.75
+      },
+      "expected": {
+        "total_d2d_bw_bidir_tbps": 136.95,
+        "energy_per_bit_pj": 0.34,
+        "ucie_bridge_power_w": 34.92
+      }
+    },
+    {
+      "id": "ucie_quad_soic_24gts",
+      "inputs": {
+        "topology_id": "quad_205",
+        "package_tier": "hybrid_3d_soic",
+        "data_rate_gt_s": 24.0,
+        "utilization_factor": 0.8
+      },
+      "expected": {
+        "total_d2d_bw_bidir_tbps": 295.78,
+        "energy_per_bit_pj": 0.1112,
+        "ucie_bridge_power_w": 26.3
+      }
+    }
+  ],
+  "bspdn_power_em": [
+    {
+      "id": "fspdn_700w_98c_fail",
+      "inputs": {
+        "node_id": "3nm_gaa",
+        "topology_id": "quad_205",
+        "pdn_architecture": "fspdn_frontside",
+        "compute_tdp_w": 700.0,
+        "vdd_v": 0.75,
+        "tj_c": 98.0,
+        "di_dt_burst_factor": 1.0
+      },
+      "expected": {
+        "total_ir_drop_mv": 41.07,
+        "total_ir_drop_pct": 5.48,
+        "em_mttf_years": 6.33,
+        "pdn_verdict": "CRITICAL_PDN_FAIL"
+      }
+    },
+    {
+      "id": "powervia_1200w_94p88c_pass",
+      "inputs": {
+        "node_id": "3nm_gaa",
+        "topology_id": "quad_205",
+        "pdn_architecture": "bspdn_powervia",
+        "compute_tdp_w": 1200.0,
+        "vdd_v": 0.75,
+        "tj_c": 94.88,
+        "di_dt_burst_factor": 1.0
+      },
+      "expected": {
+        "total_ir_drop_mv": 24.8,
+        "total_ir_drop_pct": 3.31,
+        "em_mttf_years": 16.79,
+        "pdn_verdict": "POWER_SIGNOFF_PASS"
+      }
+    }
+  ],
+  "high_na_warpage": [
+    {
+      "id": "n2_organic_4p5x",
+      "inputs": {
+        "litho_node_id": "2nm_n2",
+        "wafer_volume_k": 25.0,
+        "dose_mj_cm2": 55.0,
+        "reticle_multiplier": 4.5,
+        "substrate_type": "organic_cowos_l",
+        "reflow_temp_c": 260.0
+      },
+      "expected": {
+        "high_na_rayleigh_cd_prod_nm": 7.85,
+        "mask_reduction_pct": 35.29,
+        "organic_warpage_um": 181.6,
+        "glass_core_warpage_um": 32.45,
+        "tapeout_verdict": "SUBSTRATE_WARPAGE_FAIL"
+      }
+    },
+    {
+      "id": "a14_glass_5p5x",
+      "inputs": {
+        "litho_node_id": "a14_1p4nm",
+        "wafer_volume_k": 25.0,
+        "dose_mj_cm2": 55.0,
+        "reticle_multiplier": 5.5,
+        "substrate_type": "glass_core_substrate",
+        "reflow_temp_c": 260.0
+      },
+      "expected": {
+        "mask_reduction_pct": 41.3,
+        "high_na_epe_nm": 1.78,
+        "glass_core_warpage_um": 46.27,
+        "glass_core_warpage_reduction_pct": 82.13,
+        "tapeout_verdict": "TAPEOUT_READY"
+      }
+    }
+  ],
+  "rents_rule_wirelength": [
+    {
+      "id": "rent_3nm_120m_p0p62",
+      "inputs": {
+        "node_id": "3nm_gaa",
+        "gate_count_m": 120.0,
+        "rent_exponent_p": 0.62,
+        "rent_coeff_k": 3.8,
+        "fanout_avg": 3.2
+      },
+      "expected": {
+        "io_terminals": 388039.5,
+        "avg_wirelength_pitches": 43.137,
+        "avg_wirelength_um": 18.117,
+        "critical_net_length_um": 760.93,
+        "total_wirelength_km": 1.656
+      }
+    },
+    {
+      "id": "rent_2nm_260m_p0p66",
+      "inputs": {
+        "node_id": "2nm_gaa",
+        "gate_count_m": 260.0,
+        "rent_exponent_p": 0.66,
+        "rent_coeff_k": 4.2,
+        "fanout_avg": 3.5
+      },
+      "expected": {
+        "io_terminals": 1503597.9,
+        "avg_wirelength_pitches": 107.195,
+        "avg_wirelength_um": 36.446,
+        "critical_net_length_um": 1530.74,
+        "total_wirelength_km": 7.37
+      }
+    }
+  ],
+  "elmore_sta_timing": [
+    {
+      "id": "sta_3nm_3p2ghz_timing_met",
+      "inputs": {
+        "node_id": "3nm_gaa",
+        "wire_length_um": 850.0,
+        "clock_freq_ghz": 3.2,
+        "vdd_v": 0.75,
+        "tj_c": 95.0,
+        "ir_drop_pct": 3.3,
+        "logic_depth": 14
+      },
+      "expected": {
+        "elmore_rc_delay_ps": 68.97,
+        "logic_delay_ps": 123.19,
+        "setup_slack_ps": 85.11,
+        "wns_ps": 0.0,
+        "tns_ps": 0.0,
+        "fmax_ghz": 4.398,
+        "timing_met": true
+      }
+    },
+    {
+      "id": "sta_2nm_4p8ghz_wns_violation",
+      "inputs": {
+        "node_id": "2nm_gaa",
+        "wire_length_um": 1450.0,
+        "clock_freq_ghz": 4.8,
+        "vdd_v": 0.68,
+        "tj_c": 112.0,
+        "ir_drop_pct": 6.2,
+        "logic_depth": 16
+      },
+      "expected": {
+        "elmore_rc_delay_ps": 146.71,
+        "logic_delay_ps": 142.04,
+        "setup_slack_ps": -123.77,
+        "wns_ps": -123.77,
+        "tns_ps": -741.6,
+        "failing_endpoints": 8,
+        "fmax_ghz": 3.011,
+        "timing_met": false
+      }
+    }
+  ],
+  "cmos_power_thermal": [
+    {
+      "id": "cmos_3nm_liquid_nominal",
+      "inputs": {
+        "node_id": "3nm_gaa",
+        "vdd_v": 0.75,
+        "clock_freq_ghz": 3.2,
+        "activity_factor_alpha": 0.28,
+        "effective_cap_nf": 920.0,
+        "tj_c": 95.0,
+        "cooling_mode": "liquid_coldplate"
+      },
+      "expected": {
+        "p_dynamic_w": 463.68,
+        "i_leak_a": 166.532,
+        "p_leakage_w": 124.899,
+        "p_total_w": 588.579,
+        "leakage_share_pct": 21.22,
+        "steady_state_tj_c": 58.22,
+        "steady_state_p_total_w": 511.131,
+        "thermal_runaway_risk": false
+      }
+    },
+    {
+      "id": "cmos_2nm_immersion_high_perf",
+      "inputs": {
+        "node_id": "2nm_gaa",
+        "vdd_v": 0.72,
+        "clock_freq_ghz": 3.6,
+        "activity_factor_alpha": 0.32,
+        "effective_cap_nf": 1100.0,
+        "tj_c": 88.0,
+        "cooling_mode": "two_phase_immersion"
+      },
+      "expected": {
+        "p_dynamic_w": 656.916,
+        "i_leak_a": 114.002,
+        "p_leakage_w": 82.081,
+        "p_total_w": 738.998,
+        "steady_state_tj_c": 51.15,
+        "thermal_runaway_risk": false
+      }
+    }
+  ]
+}

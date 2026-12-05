@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,13 +27,16 @@ from app.silicon_physics import (
     TOPOLOGIES,
     VDD_NOMINAL_V,
     analyze_bspdn_power_signoff,
+    analyze_elmore_sta_timing,
     analyze_wafer_yield,
     arrhenius_acceleration_factor,
     blacks_equation_mttf_years,
     build_silicon_signoff,
     calculate_ucie_interconnect,
+    compute_cmos_power_breakdown,
     compute_exact_wafer_dies,
     compute_package_warpage_um,
+    compute_rents_rule_wirelength,
     evaluate_high_na_and_warpage,
     generate_def_floorplan,
     murphy_yield,
@@ -889,3 +894,212 @@ def test_high_na_and_warpage_domain_guards_raise_value_error() -> None:
         compute_package_warpage_um(6.0, "organic_cowos_l")
     with pytest.raises(ValueError):
         evaluate_high_na_and_warpage(dose_mj_cm2=120.0)
+
+
+# ---------------------------------------------------------------------------
+# 7. Wave 11: Rent's Rule Wirelength, Elmore RC STA, CMOS Power & Golden Vectors
+# ---------------------------------------------------------------------------
+
+GOLDEN_VECTORS_PATH = Path(__file__).resolve().parents[3] / "tests" / "golden_vectors.json"
+
+
+def _load_golden_vectors() -> dict:
+    assert GOLDEN_VECTORS_PATH.exists(), f"Missing shared golden_vectors.json at {GOLDEN_VECTORS_PATH}"
+    return json.loads(GOLDEN_VECTORS_PATH.read_text(encoding="utf-8"))
+
+
+def test_rents_rule_wirelength_monotonicity_in_gates_and_exponent() -> None:
+    low_g = compute_rents_rule_wirelength("3nm_gaa", 60.0, 0.62, 3.8, 3.2)
+    high_g = compute_rents_rule_wirelength("3nm_gaa", 240.0, 0.62, 3.8, 3.2)
+    assert high_g["io_terminals"] > low_g["io_terminals"]
+    assert high_g["avg_wirelength_um"] > low_g["avg_wirelength_um"]
+    assert high_g["total_wirelength_km"] > low_g["total_wirelength_km"]
+
+    low_p = compute_rents_rule_wirelength("3nm_gaa", 120.0, 0.52, 3.8, 3.2)
+    high_p = compute_rents_rule_wirelength("3nm_gaa", 120.0, 0.72, 3.8, 3.2)
+    assert high_p["io_terminals"] > low_p["io_terminals"]
+    assert high_p["avg_wirelength_pitches"] > low_p["avg_wirelength_pitches"]
+    assert high_p["critical_net_length_um"] > low_p["critical_net_length_um"]
+
+
+def test_rents_rule_process_node_pitch_shrink_reduces_physical_length() -> None:
+    n5 = compute_rents_rule_wirelength("5nm_finfet", 120.0, 0.62)
+    n3 = compute_rents_rule_wirelength("3nm_gaa", 120.0, 0.62)
+    n2 = compute_rents_rule_wirelength("2nm_gaa", 120.0, 0.62)
+    assert n5["avg_wirelength_pitches"] == n3["avg_wirelength_pitches"] == n2["avg_wirelength_pitches"]
+    assert n2["avg_wirelength_um"] < n3["avg_wirelength_um"] < n5["avg_wirelength_um"]
+
+
+def test_elmore_rc_delay_scales_superlinearly_with_wire_length() -> None:
+    short = analyze_elmore_sta_timing("3nm_gaa", 400.0, 3.0)
+    mid = analyze_elmore_sta_timing("3nm_gaa", 800.0, 3.0)
+    long = analyze_elmore_sta_timing("3nm_gaa", 1600.0, 3.0)
+    assert short["elmore_rc_delay_ps"] < mid["elmore_rc_delay_ps"] < long["elmore_rc_delay_ps"]
+    # Distributed 0.5*r*c*L^2 makes doubling wire length > 2x RC delay at long interconnects
+    assert (long["elmore_rc_delay_ps"] / mid["elmore_rc_delay_ps"]) > 2.0
+
+
+def test_elmore_sta_wns_tns_and_fmax_invariants() -> None:
+    ok = analyze_elmore_sta_timing("3nm_gaa", 800.0, 2.8, 0.75, 85.0, 2.5, 14)
+    assert ok["timing_met"] is True
+    assert ok["wns_ps"] == 0.0
+    assert ok["tns_ps"] == 0.0
+    assert ok["failing_endpoints"] == 0
+    assert ok["fmax_ghz"] >= 2.8
+
+    viol = analyze_elmore_sta_timing("2nm_gaa", 1500.0, 5.0, 0.68, 115.0, 6.5, 16)
+    assert viol["timing_met"] is False
+    assert viol["wns_ps"] < 0.0
+    assert viol["tns_ps"] <= viol["wns_ps"]
+    assert viol["failing_endpoints"] >= 1
+    assert viol["fmax_ghz"] < 5.0
+
+
+def test_cmos_dynamic_power_exact_c_v2_f_and_leakage_exponential_tj() -> None:
+    res = compute_cmos_power_breakdown("3nm_gaa", 0.75, 3.2, 0.28, 920.0, 95.0, "liquid_coldplate")
+    expected_dyn = 0.28 * 920.0 * (0.75 ** 2) * 3.2
+    assert math.isclose(res["p_dynamic_w"], expected_dyn, rel_tol=1e-4)
+    assert math.isclose(res["p_leakage_w"], res["i_leak_a"] * 0.75, rel_tol=1e-3)
+    assert math.isclose(res["p_total_w"], res["p_dynamic_w"] + res["p_leakage_w"], abs_tol=0.01)
+
+    cool = compute_cmos_power_breakdown("3nm_gaa", 0.75, 3.2, 0.28, 920.0, 65.0, "liquid_coldplate")
+    hot = compute_cmos_power_breakdown("3nm_gaa", 0.75, 3.2, 0.28, 920.0, 120.0, "liquid_coldplate")
+    assert hot["p_leakage_w"] > cool["p_leakage_w"] * 3.5
+    assert hot["p_dynamic_w"] == cool["p_dynamic_w"]
+
+
+def test_cmos_steady_state_tj_converges_and_respects_cooling_rth() -> None:
+    imm = compute_cmos_power_breakdown("3nm_gaa", 0.75, 3.2, 0.28, 920.0, 95.0, "two_phase_immersion")
+    liq = compute_cmos_power_breakdown("3nm_gaa", 0.75, 3.2, 0.28, 920.0, 95.0, "liquid_coldplate")
+    air = compute_cmos_power_breakdown("3nm_gaa", 0.75, 3.2, 0.28, 920.0, 95.0, "air_heatsink")
+    assert imm["steady_state_tj_c"] < liq["steady_state_tj_c"] < air["steady_state_tj_c"]
+    assert air["thermal_runaway_risk"] is True
+    assert imm["thermal_runaway_risk"] is False
+
+
+def test_power_virus_300w_injection_spikes_tj_and_conserves_energy() -> None:
+    base = solve_thermal_grid("quad_205", 700.0, "liquid_coldplate", power_virus_w=0.0)
+    virus = solve_thermal_grid("quad_205", 700.0, "liquid_coldplate", power_virus_w=300.0, power_virus_die_idx=0)
+    assert virus["telemetry"]["tj_max_c"] > base["telemetry"]["tj_max_c"] + 50.0
+    assert virus["telemetry"]["thermal_throttling_tripped"] is True
+    assert virus["solver_convergence"]["energy_balance_error_w"] < 1e-3
+    assert math.isclose(
+        virus["power_breakdown"]["total_package_power_w"] - base["power_breakdown"]["total_package_power_w"],
+        300.0,
+        abs_tol=0.05,
+    )
+
+
+def test_golden_vectors_wafer_yield_parity() -> None:
+    gv = _load_golden_vectors()
+    for vec in gv["wafer_yield"]:
+        inp = vec["inputs"]
+        exp = vec["expected"]
+        res = analyze_wafer_yield(inp["node_id"], inp["topology_id"], inp["d0_per_cm2"], inp["seed"])
+        assert res["comparisons"]["monolithic_814"]["gross_dies_per_wafer"] == exp["monolithic_dpw"]
+        assert res["comparisons"]["quad_205"]["gross_dies_per_wafer"] == exp["quad_dpw"]
+        assert math.isclose(res["quad_disaggregation_savings_pct"], exp["quad_savings_pct"], abs_tol=0.02)
+        assert math.isclose(res["comparisons"]["quad_205"]["negative_binomial_yield"], exp["quad_nb_yield"], abs_tol=1e-4)
+        assert math.isclose(res["comparisons"]["quad_205"]["murphy_yield"], exp["quad_murphy_yield"], abs_tol=1e-4)
+
+
+def test_golden_vectors_thermal_fea_parity() -> None:
+    gv = _load_golden_vectors()
+    for vec in gv["thermal_fea"]:
+        inp = vec["inputs"]
+        exp = vec["expected"]
+        res = solve_thermal_grid(
+            topology_id=inp["topology_id"],
+            compute_tdp_w=inp["compute_tdp_w"],
+            cooling_mode=inp["cooling_mode"],
+            power_virus_w=inp.get("power_virus_w", 0.0),
+            power_virus_die_idx=inp.get("power_virus_die_idx", 0),
+        )
+        assert math.isclose(res["telemetry"]["tj_max_c"], exp["tj_max_c"], abs_tol=0.02)
+        assert math.isclose(res["telemetry"]["hbm4_max_c"], exp["hbm4_max_c"], abs_tol=0.02)
+        assert res["telemetry"]["thermal_throttling_tripped"] is exp["thermal_throttling_tripped"]
+        assert res["solver_convergence"]["energy_balance_error_w"] < exp["energy_balance_error_max_w"]
+
+
+def test_golden_vectors_ucie_bspdn_and_highna_parity() -> None:
+    gv = _load_golden_vectors()
+    for vec in gv["ucie_interconnect"]:
+        inp, exp = vec["inputs"], vec["expected"]
+        res = calculate_ucie_interconnect(**inp)
+        assert math.isclose(res["ucie_bridge_power_w"], exp["ucie_bridge_power_w"], abs_tol=0.02)
+        assert math.isclose(res["total_d2d_bw_bidir_tbps"], exp["total_d2d_bw_bidir_tbps"], abs_tol=0.02)
+
+    for vec in gv["bspdn_power_em"]:
+        inp, exp = vec["inputs"], vec["expected"]
+        res = analyze_bspdn_power_signoff(**inp)
+        assert math.isclose(res["selected"]["total_ir_drop_mv"], exp["total_ir_drop_mv"], abs_tol=0.02)
+        assert math.isclose(res["selected"]["em_mttf_years"], exp["em_mttf_years"], abs_tol=0.02)
+        assert res["selected"]["pdn_verdict"] == exp["pdn_verdict"]
+
+    for vec in gv["high_na_warpage"]:
+        inp, exp = vec["inputs"], vec["expected"]
+        res = evaluate_high_na_and_warpage(**inp)
+        assert math.isclose(res["warpage_summary"]["glass_core_warpage_um"], exp["glass_core_warpage_um"], abs_tol=0.02)
+        assert res["tapeout_verdict"] == exp["tapeout_verdict"]
+
+
+def test_golden_vectors_rent_elmore_and_cmos_power_parity() -> None:
+    gv = _load_golden_vectors()
+    for vec in gv["rents_rule_wirelength"]:
+        inp, exp = vec["inputs"], vec["expected"]
+        res = compute_rents_rule_wirelength(**inp)
+        assert math.isclose(res["io_terminals"], exp["io_terminals"], abs_tol=0.2)
+        assert math.isclose(res["avg_wirelength_um"], exp["avg_wirelength_um"], abs_tol=0.005)
+        assert math.isclose(res["total_wirelength_km"], exp["total_wirelength_km"], abs_tol=0.005)
+
+    for vec in gv["elmore_sta_timing"]:
+        inp, exp = vec["inputs"], vec["expected"]
+        res = analyze_elmore_sta_timing(**inp)
+        assert math.isclose(res["elmore_rc_delay_ps"], exp["elmore_rc_delay_ps"], abs_tol=0.02)
+        assert math.isclose(res["wns_ps"], exp["wns_ps"], abs_tol=0.02)
+        assert math.isclose(res["tns_ps"], exp["tns_ps"], abs_tol=0.02)
+        assert math.isclose(res["fmax_ghz"], exp["fmax_ghz"], abs_tol=0.005)
+        assert res["timing_met"] is exp["timing_met"]
+
+    for vec in gv["cmos_power_thermal"]:
+        inp, exp = vec["inputs"], vec["expected"]
+        res = compute_cmos_power_breakdown(**inp)
+        assert math.isclose(res["p_dynamic_w"], exp["p_dynamic_w"], abs_tol=0.01)
+        assert math.isclose(res["p_leakage_w"], exp["p_leakage_w"], abs_tol=0.01)
+        assert math.isclose(res["steady_state_tj_c"], exp["steady_state_tj_c"], abs_tol=0.02)
+        assert res["thermal_runaway_risk"] is exp["thermal_runaway_risk"]
+
+
+def test_api_sta_power_endpoint_and_validation() -> None:
+    resp = client.post(
+        "/api/v1/timing/sta-power",
+        json={
+            "node_id": "3nm_gaa",
+            "gate_count_m": 120.0,
+            "rent_exponent_p": 0.62,
+            "clock_freq_ghz": 3.2,
+            "vdd_v": 0.75,
+            "tj_c": 95.0,
+            "ir_drop_pct": 3.3,
+            "cooling_mode": "liquid_coldplate",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["rent_wirelength"]["avg_wirelength_um"] > 10.0
+    assert body["elmore_sta"]["timing_met"] is True
+    assert body["cmos_power"]["p_dynamic_w"] > 400.0
+
+    bad = client.post("/api/v1/timing/sta-power", json={"clock_freq_ghz": 15.0})
+    assert bad.status_code == 422
+
+
+def test_wave11_domain_guards_raise_value_error() -> None:
+    with pytest.raises(ValueError):
+        compute_rents_rule_wirelength("3nm_gaa", rent_exponent_p=0.95)
+    with pytest.raises(ValueError):
+        analyze_elmore_sta_timing("3nm_gaa", clock_freq_ghz=9.0)
+    with pytest.raises(ValueError):
+        compute_cmos_power_breakdown("3nm_gaa", activity_factor_alpha=1.5)
+    with pytest.raises(ValueError):
+        solve_thermal_grid("quad_205", 700.0, "liquid_coldplate", power_virus_w=900.0)

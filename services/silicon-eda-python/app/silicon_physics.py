@@ -753,6 +753,8 @@ def _build_thermal_layout(
     compute_tdp_w: float,
     hbm_power_per_stack_w: float,
     ucie_bridge_power_w: float,
+    power_virus_w: float = 0.0,
+    power_virus_die_idx: int = 0,
 ) -> Tuple[List[List[CellZone]], List[List[float]], List[Dict[str, object]]]:
     """Map compute chiplets, 8x HBM4 stacks, and UCIe bridges onto the 16x16 CoWoS-L grid."""
     n = THERMAL_GRID_SIZE
@@ -830,6 +832,20 @@ def _build_thermal_layout(
     for r, c, w in raw_weights:
         power[r][c] = compute_tdp_w * (w / total_weight)
 
+    # Optional localized Power Virus hotspot injection onto target compute chiplet
+    if power_virus_w > 0.0 and compute_blocks:
+        r0, r1, c0, c1, cr, cc, _ = compute_blocks[power_virus_die_idx % len(compute_blocks)]
+        virus_weights: List[Tuple[int, int, float]] = []
+        v_sum = 0.0
+        for r in range(r0, r1 + 1):
+            for c in range(c0, c1 + 1):
+                d2 = (r - cr) ** 2 + (c - cc) ** 2
+                vw = math.exp(-d2 / 2.2)
+                virus_weights.append((r, c, vw))
+                v_sum += vw
+        for r, c, vw in virus_weights:
+            power[r][c] += power_virus_w * (vw / v_sum)
+
     # UCIe 2.0 LSI silicon bridges
     if bridge_cells:
         per_bridge_cell_w = ucie_bridge_power_w / len(bridge_cells)
@@ -847,6 +863,8 @@ def solve_thermal_grid(
     hbm_power_per_stack_w: float = DEFAULT_HBM4_POWER_PER_STACK_W,
     ucie_data_rate_gt_s: float = 32.0,
     ambient_temp_c: float | None = None,
+    power_virus_w: float = 0.0,
+    power_virus_die_idx: int = 0,
 ) -> Dict[str, object]:
     """Solve 16x16 2.5D CoWoS-L steady-state thermal diffusion via Gauss-Seidel SOR FEA."""
     if topology_id not in TOPOLOGIES:
@@ -857,6 +875,8 @@ def solve_thermal_grid(
         raise ValueError("compute_tdp_w must be within [100.0, 2000.0] W")
     if not (0.0 <= hbm_power_per_stack_w <= 80.0):
         raise ValueError("hbm_power_per_stack_w must be within [0.0, 80.0] W")
+    if not (0.0 <= power_virus_w <= 600.0):
+        raise ValueError("power_virus_w must be within [0.0, 600.0] W")
 
     cooling = COOLING_MODES[cooling_mode]
     t_amb = cooling.ambient_temp_c if ambient_temp_c is None else ambient_temp_c
@@ -872,6 +892,8 @@ def solve_thermal_grid(
         compute_tdp_w=compute_tdp_w,
         hbm_power_per_stack_w=hbm_power_per_stack_w,
         ucie_bridge_power_w=ucie_power_w,
+        power_virus_w=power_virus_w,
+        power_virus_die_idx=power_virus_die_idx,
     )
 
     n = THERMAL_GRID_SIZE
@@ -1806,4 +1828,243 @@ def evaluate_high_na_and_warpage(
             "high_na_cost_competitive": bool(selected_litho["high_na_economically_favored"]),
         },
         "tapeout_verdict": tapeout_verdict,
+    }
+
+
+# ---------------------------------------------------------------------------
+# v4.0 Wave 11: Rent's Rule Wirelength, Elmore RC STA Slack (WNS/TNS) &
+#               CMOS Dynamic + Leakage Power (C*V^2*f + I_leak*V)
+# ---------------------------------------------------------------------------
+
+NODE_GATE_PITCH_UM: Dict[ProcessNodeId, float] = {
+    "5nm_finfet": 0.56,
+    "3nm_gaa": 0.42,
+    "2nm_gaa": 0.34,
+}
+
+NODE_BEOL_PARASITICS: Dict[ProcessNodeId, Tuple[float, float, float, float, float]] = {
+    # (r_wire_ohm_per_um, c_wire_ff_per_um, r_drv_ohm, c_load_ff, fo4_base_ps)
+    "5nm_finfet": (0.145, 0.185, 380.0, 2.4, 9.2),
+    "3nm_gaa": (0.215, 0.175, 340.0, 1.9, 7.4),
+    "2nm_gaa": (0.295, 0.168, 310.0, 1.6, 6.1),
+}
+
+NODE_LEAKAGE_REF_A: Dict[ProcessNodeId, float] = {
+    # Reference subthreshold + gate leakage current (Amps) at 85 C, 0.75 V nominal
+    "5nm_finfet": 95.0,
+    "3nm_gaa": 128.0,
+    "2nm_gaa": 112.0,
+}
+
+STA_ENDPOINT_LENGTH_WEIGHTS: Tuple[float, ...] = (1.00, 0.96, 0.92, 0.88, 0.84, 0.80, 0.76, 0.72)
+
+
+def compute_rents_rule_wirelength(
+    node_id: ProcessNodeId = "3nm_gaa",
+    gate_count_m: float = 120.0,
+    rent_exponent_p: float = 0.62,
+    rent_coeff_k: float = 3.8,
+    fanout_avg: float = 3.2,
+) -> Dict[str, object]:
+    """Compute Rent's Rule terminal scaling T = k * N^p and Davis-Stroobandt average wirelength."""
+    if node_id not in PROCESS_NODES:
+        raise ValueError(f"Unsupported process node: {node_id}")
+    if not (1.0 <= gate_count_m <= 2000.0):
+        raise ValueError("gate_count_m must be within [1.0, 2000.0] million gates")
+    if not (0.40 <= rent_exponent_p <= 0.85):
+        raise ValueError("rent_exponent_p must be within [0.40, 0.85]")
+    if not (1.0 <= rent_coeff_k <= 8.0):
+        raise ValueError("rent_coeff_k must be within [1.0, 8.0]")
+    if not (1.5 <= fanout_avg <= 8.0):
+        raise ValueError("fanout_avg must be within [1.5, 8.0]")
+
+    n_gates = gate_count_m * 1e6
+    gate_pitch_um = NODE_GATE_PITCH_UM[node_id]
+    io_terminals = rent_coeff_k * (n_gates ** rent_exponent_p)
+    fanout_factor = fanout_avg / (fanout_avg + 1.0)
+    l_avg_pitches = (
+        2.85
+        * fanout_factor
+        * (n_gates ** (rent_exponent_p - 0.5))
+        * (1.0 + 0.14 * math.log10(n_gates))
+    )
+    l_avg_um = l_avg_pitches * gate_pitch_um
+    l_critical_um = l_avg_um * 42.0
+    total_wirelength_km = (n_gates * fanout_factor * l_avg_um) / 1e9
+
+    return {
+        "node_id": node_id,
+        "gate_count_m": round(gate_count_m, 2),
+        "rent_exponent_p": round(rent_exponent_p, 3),
+        "rent_coeff_k": round(rent_coeff_k, 3),
+        "fanout_avg": round(fanout_avg, 2),
+        "gate_pitch_um": gate_pitch_um,
+        "io_terminals": round(io_terminals, 1),
+        "avg_wirelength_pitches": round(l_avg_pitches, 3),
+        "avg_wirelength_um": round(l_avg_um, 3),
+        "critical_net_length_um": round(l_critical_um, 2),
+        "total_wirelength_km": round(total_wirelength_km, 3),
+    }
+
+
+def analyze_elmore_sta_timing(
+    node_id: ProcessNodeId = "3nm_gaa",
+    wire_length_um: float = 850.0,
+    clock_freq_ghz: float = 3.2,
+    vdd_v: float = VDD_NOMINAL_V,
+    tj_c: float = 95.0,
+    ir_drop_pct: float = 3.3,
+    logic_depth: int = 14,
+) -> Dict[str, object]:
+    """Compute distributed Elmore RC delay and static timing analysis slack (WNS, TNS, Fmax)."""
+    if node_id not in PROCESS_NODES:
+        raise ValueError(f"Unsupported process node: {node_id}")
+    if not (10.0 <= wire_length_um <= 5000.0):
+        raise ValueError("wire_length_um must be within [10.0, 5000.0] um")
+    if not (0.5 <= clock_freq_ghz <= 6.5):
+        raise ValueError("clock_freq_ghz must be within [0.5, 6.5] GHz")
+    if not (0.55 <= vdd_v <= 1.10):
+        raise ValueError("vdd_v must be within [0.55, 1.10] V")
+    if not (25.0 <= tj_c <= 150.0):
+        raise ValueError("tj_c must be within [25.0, 150.0] C")
+    if not (0.0 <= ir_drop_pct <= 20.0):
+        raise ValueError("ir_drop_pct must be within [0.0, 20.0] %")
+    if not (4 <= logic_depth <= 40):
+        raise ValueError("logic_depth must be within [4, 40]")
+
+    r_wire_0, c_wire_0, r_drv_ohm, c_load_ff, fo4_base_ps = NODE_BEOL_PARASITICS[node_id]
+    temp_r_scale = 1.0 + 0.0039 * (tj_c - 25.0)
+    r_wire_per_um = r_wire_0 * temp_r_scale
+
+    vdd_scale = (0.75 / vdd_v) ** 1.25
+    ir_derate = 1.0 + (ir_drop_pct / 100.0) * 2.1
+    temp_gate_scale = 1.0 + 0.0016 * (tj_c - 25.0)
+    logic_delay_ps = logic_depth * fo4_base_ps * vdd_scale * ir_derate * temp_gate_scale
+
+    clock_period_ps = 1000.0 / clock_freq_ghz
+    setup_time_ps = 14.0
+    clock_skew_jitter_ps = 12.0 + ir_drop_pct * 2.8
+
+    def _elmore_for_len(length_um: float) -> Tuple[float, float, float]:
+        r_tot = r_wire_per_um * length_um
+        c_tot = c_wire_0 * length_um
+        delay_ps = (r_drv_ohm * (c_tot + c_load_ff) + 0.5 * r_tot * c_tot + r_tot * c_load_ff) * 1e-3
+        return r_tot, c_tot, delay_ps
+
+    r_wire_ohm, c_wire_ff, elmore_delay_ps = _elmore_for_len(wire_length_um)
+    arrival_time_ps = logic_delay_ps + elmore_delay_ps
+    setup_slack_ps = clock_period_ps - setup_time_ps - clock_skew_jitter_ps - arrival_time_ps
+    wns_ps = min(0.0, setup_slack_ps)
+
+    endpoint_slacks: List[float] = []
+    tns_ps = 0.0
+    failing_endpoints = 0
+    for weight in STA_ENDPOINT_LENGTH_WEIGHTS:
+        _, _, ep_elmore = _elmore_for_len(wire_length_um * weight)
+        ep_arrival = logic_delay_ps * (0.86 + 0.14 * weight) + ep_elmore
+        ep_slack = clock_period_ps - setup_time_ps - clock_skew_jitter_ps - ep_arrival
+        endpoint_slacks.append(round(ep_slack, 2))
+        if ep_slack < 0.0:
+            tns_ps += ep_slack
+            failing_endpoints += 1
+
+    fmax_ghz = 1000.0 / max(arrival_time_ps + setup_time_ps + clock_skew_jitter_ps, 1.0)
+    timing_met = setup_slack_ps >= 0.0
+
+    return {
+        "node_id": node_id,
+        "wire_length_um": round(wire_length_um, 2),
+        "clock_freq_ghz": round(clock_freq_ghz, 3),
+        "clock_period_ps": round(clock_period_ps, 2),
+        "r_wire_total_ohm": round(r_wire_ohm, 2),
+        "c_wire_total_ff": round(c_wire_ff, 2),
+        "elmore_rc_delay_ps": round(elmore_delay_ps, 2),
+        "logic_delay_ps": round(logic_delay_ps, 2),
+        "setup_time_ps": setup_time_ps,
+        "clock_skew_jitter_ps": round(clock_skew_jitter_ps, 2),
+        "arrival_time_ps": round(arrival_time_ps, 2),
+        "setup_slack_ps": round(setup_slack_ps, 2),
+        "wns_ps": round(wns_ps, 2),
+        "tns_ps": round(tns_ps, 2),
+        "failing_endpoints": failing_endpoints,
+        "endpoint_slacks_ps": endpoint_slacks,
+        "fmax_ghz": round(fmax_ghz, 3),
+        "timing_met": timing_met,
+    }
+
+
+def compute_cmos_power_breakdown(
+    node_id: ProcessNodeId = "3nm_gaa",
+    vdd_v: float = VDD_NOMINAL_V,
+    clock_freq_ghz: float = 3.2,
+    activity_factor_alpha: float = 0.28,
+    effective_cap_nf: float = 920.0,
+    tj_c: float = 95.0,
+    cooling_mode: CoolingModeId = "liquid_coldplate",
+) -> Dict[str, object]:
+    """Compute CMOS dynamic (alpha*C*V^2*f) + subthreshold leakage (I_leak*V) and coupled steady-state Tj."""
+    if node_id not in PROCESS_NODES:
+        raise ValueError(f"Unsupported process node: {node_id}")
+    if cooling_mode not in COOLING_MODES:
+        raise ValueError(f"Unsupported cooling mode: {cooling_mode}")
+    if not (0.55 <= vdd_v <= 1.10):
+        raise ValueError("vdd_v must be within [0.55, 1.10] V")
+    if not (0.5 <= clock_freq_ghz <= 6.5):
+        raise ValueError("clock_freq_ghz must be within [0.5, 6.5] GHz")
+    if not (0.05 <= activity_factor_alpha <= 1.0):
+        raise ValueError("activity_factor_alpha must be within [0.05, 1.0]")
+    if not (50.0 <= effective_cap_nf <= 5000.0):
+        raise ValueError("effective_cap_nf must be within [50.0, 5000.0] nF")
+    if not (25.0 <= tj_c <= 150.0):
+        raise ValueError("tj_c must be within [25.0, 150.0] C")
+
+    i_leak_ref = NODE_LEAKAGE_REF_A[node_id]
+    p_dynamic_w = activity_factor_alpha * effective_cap_nf * (vdd_v * vdd_v) * clock_freq_ghz
+
+    def _leak_at_temp(temp_c: float) -> Tuple[float, float]:
+        i_a = i_leak_ref * math.exp((temp_c - 85.0) / 38.0) * ((vdd_v / 0.75) ** 1.5)
+        return i_a, i_a * vdd_v
+
+    i_leak_a, p_leakage_w = _leak_at_temp(tj_c)
+    p_total_w = p_dynamic_w + p_leakage_w
+    leakage_share_pct = (p_leakage_w / max(p_total_w, 1e-6)) * 100.0
+
+    cooling = COOLING_MODES[cooling_mode]
+    t_cur = cooling.ambient_temp_c + p_dynamic_w * cooling.r_th_c_per_w
+    runaway = False
+    iters = 0
+    for step in range(1, 61):
+        iters = step
+        _, p_l = _leak_at_temp(min(t_cur, 220.0))
+        t_next = cooling.ambient_temp_c + (p_dynamic_w + p_l) * cooling.r_th_c_per_w
+        if t_next >= 220.0:
+            t_cur = 220.0
+            runaway = True
+            break
+        if abs(t_next - t_cur) < 1e-6:
+            t_cur = t_next
+            break
+        t_cur = t_next
+
+    _, steady_p_leak_w = _leak_at_temp(t_cur)
+    steady_p_total_w = p_dynamic_w + steady_p_leak_w
+
+    return {
+        "node_id": node_id,
+        "cooling_mode": cooling_mode,
+        "vdd_v": round(vdd_v, 3),
+        "clock_freq_ghz": round(clock_freq_ghz, 3),
+        "activity_factor_alpha": round(activity_factor_alpha, 3),
+        "effective_cap_nf": round(effective_cap_nf, 2),
+        "evaluated_tj_c": round(tj_c, 2),
+        "p_dynamic_w": round(p_dynamic_w, 3),
+        "i_leak_a": round(i_leak_a, 3),
+        "p_leakage_w": round(p_leakage_w, 3),
+        "p_total_w": round(p_total_w, 3),
+        "leakage_share_pct": round(leakage_share_pct, 2),
+        "steady_state_tj_c": round(t_cur, 2),
+        "steady_state_p_leak_w": round(steady_p_leak_w, 3),
+        "steady_state_p_total_w": round(steady_p_total_w, 3),
+        "steady_state_iterations": iters,
+        "thermal_runaway_risk": runaway or (t_cur > TJ_THROTTLE_LIMIT_C),
     }

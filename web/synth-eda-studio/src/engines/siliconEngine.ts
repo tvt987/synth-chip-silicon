@@ -958,7 +958,9 @@ function buildThermalLayout(
   topologyId: TopologyId,
   computeTdpW: number,
   hbmPowerPerStackW: number,
-  ucieBridgePowerW: number
+  ucieBridgePowerW: number,
+  powerVirusW = 0.0,
+  powerVirusDieIdx = 0
 ): {
   zones: CellZone[][];
   power: number[][];
@@ -1073,6 +1075,23 @@ function buildThermalLayout(
     power[r][c] = computeTdpW * (w / totalWeight);
   }
 
+  if (powerVirusW > 0.0 && computeBlocks.length > 0) {
+    const [r0, r1, c0, c1, cr, cc] = computeBlocks[powerVirusDieIdx % computeBlocks.length];
+    const virusWeights: Array<[number, number, number]> = [];
+    let vSum = 0.0;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const d2 = (r - cr) * (r - cr) + (c - cc) * (c - cc);
+        const vw = Math.exp(-d2 / 2.2);
+        virusWeights.push([r, c, vw]);
+        vSum += vw;
+      }
+    }
+    for (const [r, c, vw] of virusWeights) {
+      power[r][c] += powerVirusW * (vw / vSum);
+    }
+  }
+
   if (bridgeCells.length > 0) {
     const perCellW = ucieBridgePowerW / bridgeCells.length;
     for (const [r, c] of bridgeCells) {
@@ -1090,13 +1109,18 @@ export function solveThermalGrid(
   coolingMode: CoolingModeId = 'liquid_coldplate',
   hbmPowerPerStackW = DEFAULT_HBM4_POWER_PER_STACK_W,
   ucieDataRateGtS = 32.0,
-  ambientTempC?: number
+  ambientTempC?: number,
+  powerVirusW = 0.0,
+  powerVirusDieIdx = 0
 ): ThermalGridResult {
   if (computeTdpW < 100.0 || computeTdpW > 2000.0) {
     throw new Error('computeTdpW must be within [100.0, 2000.0] W');
   }
   if (hbmPowerPerStackW < 0.0 || hbmPowerPerStackW > 80.0) {
     throw new Error('hbmPowerPerStackW must be within [0.0, 80.0] W');
+  }
+  if (powerVirusW < 0.0 || powerVirusW > 600.0) {
+    throw new Error('powerVirusW must be within [0.0, 600.0] W');
   }
 
   const cooling = COOLING_MODES[coolingMode];
@@ -1108,7 +1132,9 @@ export function solveThermalGrid(
     topologyId,
     computeTdpW,
     hbmPowerPerStackW,
-    uciePowerW
+    uciePowerW,
+    powerVirusW,
+    powerVirusDieIdx
   );
 
   const n = THERMAL_GRID_SIZE;
@@ -2295,5 +2321,325 @@ export function evaluateHighNaAndWarpage(
       high_na_cost_competitive: selectedLitho.high_na_economically_favored,
     },
     tapeout_verdict: tapeoutVerdict,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// v4.0 Wave 11: Rent's Rule Wirelength, Elmore RC STA Slack (WNS/TNS) &
+//               CMOS Dynamic + Leakage Power (C*V^2*f + I_leak*V)
+// ---------------------------------------------------------------------------
+
+export const NODE_GATE_PITCH_UM: Record<ProcessNodeId, number> = {
+  '5nm_finfet': 0.56,
+  '3nm_gaa': 0.42,
+  '2nm_gaa': 0.34,
+};
+
+export const NODE_BEOL_PARASITICS: Record<
+  ProcessNodeId,
+  readonly [number, number, number, number, number]
+> = {
+  // [r_wire_ohm_per_um, c_wire_ff_per_um, r_drv_ohm, c_load_ff, fo4_base_ps]
+  '5nm_finfet': [0.145, 0.185, 380.0, 2.4, 9.2],
+  '3nm_gaa': [0.215, 0.175, 340.0, 1.9, 7.4],
+  '2nm_gaa': [0.295, 0.168, 310.0, 1.6, 6.1],
+};
+
+export const NODE_LEAKAGE_REF_A: Record<ProcessNodeId, number> = {
+  '5nm_finfet': 95.0,
+  '3nm_gaa': 128.0,
+  '2nm_gaa': 112.0,
+};
+
+const STA_ENDPOINT_LENGTH_WEIGHTS: readonly number[] = [
+  1.0, 0.96, 0.92, 0.88, 0.84, 0.8, 0.76, 0.72,
+];
+
+export interface RentsRuleWirelengthResult {
+  node_id: ProcessNodeId;
+  gate_count_m: number;
+  rent_exponent_p: number;
+  rent_coeff_k: number;
+  fanout_avg: number;
+  gate_pitch_um: number;
+  io_terminals: number;
+  avg_wirelength_pitches: number;
+  avg_wirelength_um: number;
+  critical_net_length_um: number;
+  total_wirelength_km: number;
+}
+
+export interface ElmoreStaTimingResult {
+  node_id: ProcessNodeId;
+  wire_length_um: number;
+  clock_freq_ghz: number;
+  clock_period_ps: number;
+  r_wire_total_ohm: number;
+  c_wire_total_ff: number;
+  elmore_rc_delay_ps: number;
+  logic_delay_ps: number;
+  setup_time_ps: number;
+  clock_skew_jitter_ps: number;
+  arrival_time_ps: number;
+  setup_slack_ps: number;
+  wns_ps: number;
+  tns_ps: number;
+  failing_endpoints: number;
+  endpoint_slacks_ps: number[];
+  fmax_ghz: number;
+  timing_met: boolean;
+}
+
+export interface CmosPowerBreakdownResult {
+  node_id: ProcessNodeId;
+  cooling_mode: CoolingModeId;
+  vdd_v: number;
+  clock_freq_ghz: number;
+  activity_factor_alpha: number;
+  effective_cap_nf: number;
+  evaluated_tj_c: number;
+  p_dynamic_w: number;
+  i_leak_a: number;
+  p_leakage_w: number;
+  p_total_w: number;
+  leakage_share_pct: number;
+  steady_state_tj_c: number;
+  steady_state_p_leak_w: number;
+  steady_state_p_total_w: number;
+  steady_state_iterations: number;
+  thermal_runaway_risk: boolean;
+}
+
+export function computeRentsRuleWirelength(
+  nodeId: ProcessNodeId = '3nm_gaa',
+  gateCountM = 120.0,
+  rentExponentP = 0.62,
+  rentCoeffK = 3.8,
+  fanoutAvg = 3.2
+): RentsRuleWirelengthResult {
+  if (!(nodeId in PROCESS_NODES)) {
+    throw new Error(`Unsupported process node: ${nodeId}`);
+  }
+  if (gateCountM < 1.0 || gateCountM > 2000.0) {
+    throw new Error('gateCountM must be within [1.0, 2000.0] million gates');
+  }
+  if (rentExponentP < 0.4 || rentExponentP > 0.85) {
+    throw new Error('rentExponentP must be within [0.40, 0.85]');
+  }
+  if (rentCoeffK < 1.0 || rentCoeffK > 8.0) {
+    throw new Error('rentCoeffK must be within [1.0, 8.0]');
+  }
+  if (fanoutAvg < 1.5 || fanoutAvg > 8.0) {
+    throw new Error('fanoutAvg must be within [1.5, 8.0]');
+  }
+
+  const nGates = gateCountM * 1e6;
+  const gatePitchUm = NODE_GATE_PITCH_UM[nodeId];
+  const ioTerminals = rentCoeffK * Math.pow(nGates, rentExponentP);
+  const fanoutFactor = fanoutAvg / (fanoutAvg + 1.0);
+  const lAvgPitches =
+    2.85 *
+    fanoutFactor *
+    Math.pow(nGates, rentExponentP - 0.5) *
+    (1.0 + 0.14 * Math.log10(nGates));
+  const lAvgUm = lAvgPitches * gatePitchUm;
+  const lCriticalUm = lAvgUm * 42.0;
+  const totalWirelengthKm = (nGates * fanoutFactor * lAvgUm) / 1e9;
+
+  return {
+    node_id: nodeId,
+    gate_count_m: roundTo(gateCountM, 2),
+    rent_exponent_p: roundTo(rentExponentP, 3),
+    rent_coeff_k: roundTo(rentCoeffK, 3),
+    fanout_avg: roundTo(fanoutAvg, 2),
+    gate_pitch_um: gatePitchUm,
+    io_terminals: roundTo(ioTerminals, 1),
+    avg_wirelength_pitches: roundTo(lAvgPitches, 3),
+    avg_wirelength_um: roundTo(lAvgUm, 3),
+    critical_net_length_um: roundTo(lCriticalUm, 2),
+    total_wirelength_km: roundTo(totalWirelengthKm, 3),
+  };
+}
+
+export function analyzeElmoreStaTiming(
+  nodeId: ProcessNodeId = '3nm_gaa',
+  wireLengthUm = 850.0,
+  clockFreqGhz = 3.2,
+  vddV = VDD_NOMINAL_V,
+  tjC = 95.0,
+  irDropPct = 3.3,
+  logicDepth = 14
+): ElmoreStaTimingResult {
+  if (!(nodeId in PROCESS_NODES)) {
+    throw new Error(`Unsupported process node: ${nodeId}`);
+  }
+  if (wireLengthUm < 10.0 || wireLengthUm > 5000.0) {
+    throw new Error('wireLengthUm must be within [10.0, 5000.0] um');
+  }
+  if (clockFreqGhz < 0.5 || clockFreqGhz > 6.5) {
+    throw new Error('clockFreqGhz must be within [0.5, 6.5] GHz');
+  }
+  if (vddV < 0.55 || vddV > 1.1) {
+    throw new Error('vddV must be within [0.55, 1.10] V');
+  }
+  if (tjC < 25.0 || tjC > 150.0) {
+    throw new Error('tjC must be within [25.0, 150.0] C');
+  }
+  if (irDropPct < 0.0 || irDropPct > 20.0) {
+    throw new Error('irDropPct must be within [0.0, 20.0] %');
+  }
+  if (logicDepth < 4 || logicDepth > 40) {
+    throw new Error('logicDepth must be within [4, 40]');
+  }
+
+  const [rWire0, cWire0, rDrvOhm, cLoadFf, fo4BasePs] = NODE_BEOL_PARASITICS[nodeId];
+  const tempRScale = 1.0 + 0.0039 * (tjC - 25.0);
+  const rWirePerUm = rWire0 * tempRScale;
+
+  const vddScale = Math.pow(0.75 / vddV, 1.25);
+  const irDerate = 1.0 + (irDropPct / 100.0) * 2.1;
+  const tempGateScale = 1.0 + 0.0016 * (tjC - 25.0);
+  const logicDelayPs = logicDepth * fo4BasePs * vddScale * irDerate * tempGateScale;
+
+  const clockPeriodPs = 1000.0 / clockFreqGhz;
+  const setupTimePs = 14.0;
+  const clockSkewJitterPs = 12.0 + irDropPct * 2.8;
+
+  const elmoreForLen = (lengthUm: number): [number, number, number] => {
+    const rTot = rWirePerUm * lengthUm;
+    const cTot = cWire0 * lengthUm;
+    const delayPs =
+      (rDrvOhm * (cTot + cLoadFf) + 0.5 * rTot * cTot + rTot * cLoadFf) * 1e-3;
+    return [rTot, cTot, delayPs];
+  };
+
+  const [rWireOhm, cWireFf, elmoreDelayPs] = elmoreForLen(wireLengthUm);
+  const arrivalTimePs = logicDelayPs + elmoreDelayPs;
+  const setupSlackPs = clockPeriodPs - setupTimePs - clockSkewJitterPs - arrivalTimePs;
+  const wnsPs = Math.min(0.0, setupSlackPs);
+
+  const endpointSlacks: number[] = [];
+  let tnsPs = 0.0;
+  let failingEndpoints = 0;
+  for (const weight of STA_ENDPOINT_LENGTH_WEIGHTS) {
+    const [, , epElmore] = elmoreForLen(wireLengthUm * weight);
+    const epArrival = logicDelayPs * (0.86 + 0.14 * weight) + epElmore;
+    const epSlack = clockPeriodPs - setupTimePs - clockSkewJitterPs - epArrival;
+    endpointSlacks.push(roundTo(epSlack, 2));
+    if (epSlack < 0.0) {
+      tnsPs += epSlack;
+      failingEndpoints += 1;
+    }
+  }
+
+  const fmaxGhz = 1000.0 / Math.max(arrivalTimePs + setupTimePs + clockSkewJitterPs, 1.0);
+  const timingMet = setupSlackPs >= 0.0;
+
+  return {
+    node_id: nodeId,
+    wire_length_um: roundTo(wireLengthUm, 2),
+    clock_freq_ghz: roundTo(clockFreqGhz, 3),
+    clock_period_ps: roundTo(clockPeriodPs, 2),
+    r_wire_total_ohm: roundTo(rWireOhm, 2),
+    c_wire_total_ff: roundTo(cWireFf, 2),
+    elmore_rc_delay_ps: roundTo(elmoreDelayPs, 2),
+    logic_delay_ps: roundTo(logicDelayPs, 2),
+    setup_time_ps: setupTimePs,
+    clock_skew_jitter_ps: roundTo(clockSkewJitterPs, 2),
+    arrival_time_ps: roundTo(arrivalTimePs, 2),
+    setup_slack_ps: roundTo(setupSlackPs, 2),
+    wns_ps: roundTo(wnsPs, 2),
+    tns_ps: roundTo(tnsPs, 2),
+    failing_endpoints: failingEndpoints,
+    endpoint_slacks_ps: endpointSlacks,
+    fmax_ghz: roundTo(fmaxGhz, 3),
+    timing_met: timingMet,
+  };
+}
+
+export function computeCmosPowerBreakdown(
+  nodeId: ProcessNodeId = '3nm_gaa',
+  vddV = VDD_NOMINAL_V,
+  clockFreqGhz = 3.2,
+  activityFactorAlpha = 0.28,
+  effectiveCapNf = 920.0,
+  tjC = 95.0,
+  coolingMode: CoolingModeId = 'liquid_coldplate'
+): CmosPowerBreakdownResult {
+  if (!(nodeId in PROCESS_NODES)) {
+    throw new Error(`Unsupported process node: ${nodeId}`);
+  }
+  if (!(coolingMode in COOLING_MODES)) {
+    throw new Error(`Unsupported cooling mode: ${coolingMode}`);
+  }
+  if (vddV < 0.55 || vddV > 1.1) {
+    throw new Error('vddV must be within [0.55, 1.10] V');
+  }
+  if (clockFreqGhz < 0.5 || clockFreqGhz > 6.5) {
+    throw new Error('clockFreqGhz must be within [0.5, 6.5] GHz');
+  }
+  if (activityFactorAlpha < 0.05 || activityFactorAlpha > 1.0) {
+    throw new Error('activityFactorAlpha must be within [0.05, 1.0]');
+  }
+  if (effectiveCapNf < 50.0 || effectiveCapNf > 5000.0) {
+    throw new Error('effectiveCapNf must be within [50.0, 5000.0] nF');
+  }
+  if (tjC < 25.0 || tjC > 150.0) {
+    throw new Error('tjC must be within [25.0, 150.0] C');
+  }
+
+  const iLeakRef = NODE_LEAKAGE_REF_A[nodeId];
+  const pDynamicW = activityFactorAlpha * effectiveCapNf * (vddV * vddV) * clockFreqGhz;
+
+  const leakAtTemp = (tempC: number): [number, number] => {
+    const iA = iLeakRef * Math.exp((tempC - 85.0) / 38.0) * Math.pow(vddV / 0.75, 1.5);
+    return [iA, iA * vddV];
+  };
+
+  const [iLeakA, pLeakageW] = leakAtTemp(tjC);
+  const pTotalW = pDynamicW + pLeakageW;
+  const leakageSharePct = (pLeakageW / Math.max(pTotalW, 1e-6)) * 100.0;
+
+  const cooling = COOLING_MODES[coolingMode];
+  let tCur = cooling.ambient_temp_c + pDynamicW * cooling.r_th_c_per_w;
+  let runaway = false;
+  let iters = 0;
+  for (let step = 1; step <= 60; step++) {
+    iters = step;
+    const [, pL] = leakAtTemp(Math.min(tCur, 220.0));
+    const tNext = cooling.ambient_temp_c + (pDynamicW + pL) * cooling.r_th_c_per_w;
+    if (tNext >= 220.0) {
+      tCur = 220.0;
+      runaway = true;
+      break;
+    }
+    if (Math.abs(tNext - tCur) < 1e-6) {
+      tCur = tNext;
+      break;
+    }
+    tCur = tNext;
+  }
+
+  const [, steadyPLeakW] = leakAtTemp(tCur);
+  const steadyPTotalW = pDynamicW + steadyPLeakW;
+
+  return {
+    node_id: nodeId,
+    cooling_mode: coolingMode,
+    vdd_v: roundTo(vddV, 3),
+    clock_freq_ghz: roundTo(clockFreqGhz, 3),
+    activity_factor_alpha: roundTo(activityFactorAlpha, 3),
+    effective_cap_nf: roundTo(effectiveCapNf, 2),
+    evaluated_tj_c: roundTo(tjC, 2),
+    p_dynamic_w: roundTo(pDynamicW, 3),
+    i_leak_a: roundTo(iLeakA, 3),
+    p_leakage_w: roundTo(pLeakageW, 3),
+    p_total_w: roundTo(pTotalW, 3),
+    leakage_share_pct: roundTo(leakageSharePct, 2),
+    steady_state_tj_c: roundTo(tCur, 2),
+    steady_state_p_leak_w: roundTo(steadyPLeakW, 3),
+    steady_state_p_total_w: roundTo(steadyPTotalW, 3),
+    steady_state_iterations: iters,
+    thermal_runaway_risk: runaway || tCur > TJ_THROTTLE_LIMIT_C,
   };
 }
