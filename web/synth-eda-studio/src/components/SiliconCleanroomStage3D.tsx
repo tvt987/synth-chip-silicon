@@ -1712,7 +1712,7 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
         )}
       </div>
 
-      {/* Top HUD Bar: Camera Presets + Inspection Modes + Cutaway + Perf Pill (ZERO backdrop-blur!) */}
+      {/* Top HUD Bar: Camera Presets + Inspection Modes + Cutaway + Perf Pill (ZERO!) */}
       <div className="stage-hud-top">
         <div className="hud-cluster" role="group" aria-label="Camera Presets">
           {(
@@ -1812,7 +1812,7 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
         </div>
       </div>
 
-      {/* Dynamic Projected 3D Callout Pin (direct DOM transform, zero label soup, zero backdrop-blur) */}
+      {/* Dynamic Projected 3D Callout Pin (direct DOM transform, zero label soup, zero) */}
       <div
         ref={calloutCardRef}
         className="stage-callout-pin"
