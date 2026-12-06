@@ -272,6 +272,19 @@ export interface EdaTranslations {
   btnExportA4Pdf: string;
   exportedOpenAccess: string;
   exportedA4Pdf: string;
+
+  // Wave 18 Living World Cleanroom Fab Sequence Bar
+  livingFabSeqTitle: string;
+  livingPhaseFoup: string;
+  livingPhaseEuv: string;
+  livingPhaseQc: string;
+  livingPhaseYield: string;
+  livingAutoOn: string;
+  livingAutoOff: string;
+  livingStatusFoup: string;
+  livingStatusEuv: string;
+  livingStatusQc: string;
+  livingStatusYield: string;
 }
 
 export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
@@ -551,6 +564,18 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     btnExportA4Pdf: 'A4 SIGNOFF PDF',
     exportedOpenAccess: 'OPENACCESS JSON EXPORTED',
     exportedA4Pdf: 'A4 PRINT REPORT READY',
+
+    livingFabSeqTitle: 'FAB LIVE',
+    livingPhaseFoup: 'FOUP Load',
+    livingPhaseEuv: 'EUV 13.5nm',
+    livingPhaseQc: 'Metrology QC',
+    livingPhaseYield: 'Yield Bin',
+    livingAutoOn: 'Auto: ON',
+    livingAutoOff: 'Auto: OFF',
+    livingStatusFoup: '300mm wafer gliding onto EUV chuck',
+    livingStatusEuv: '13.5nm High-NA reticle exposure sweep',
+    livingStatusQc: 'Cyan laser die-column defect metrology',
+    livingStatusYield: 'Emerald KGD tape-out yield sign-off',
   },
 
   vi: {
@@ -829,5 +854,17 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     btnExportA4Pdf: 'IN BÁO CÁO A4',
     exportedOpenAccess: 'ĐÃ XUẤT OPENACCESS JSON',
     exportedA4Pdf: 'SẴN SÀNG IN BÁO CÁO A4',
+
+    livingFabSeqTitle: 'QUY TRÌNH FAB',
+    livingPhaseFoup: 'Nạp Đĩa Wafer 300mm',
+    livingPhaseEuv: 'Quang Khắc EUV',
+    livingPhaseQc: 'Soi Khuyết Tật Die',
+    livingPhaseYield: 'Chốt Tỷ Lệ Yield',
+    livingAutoOn: 'Tự động: BẬT',
+    livingAutoOff: 'Tự động: TẮT',
+    livingStatusFoup: 'Tay máy nạp đĩa wafer 300mm lên bàn EUV',
+    livingStatusEuv: 'Quét tia quang khắc EUV 13.5nm trên die',
+    livingStatusQc: 'Laser xanh soi khuyết tật cột die',
+    livingStatusYield: 'Vòng xanh ngọc chốt tỷ lệ KGD tape-out',
   },
 };

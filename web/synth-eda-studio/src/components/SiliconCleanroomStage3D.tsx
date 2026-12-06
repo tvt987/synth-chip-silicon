@@ -12,6 +12,16 @@ import {
   temperatureToRgb,
 } from '../engines/siliconEngine';
 import {
+  CLEANROOM_ACTIVITY_PHASES,
+  createCleanroomDirectorState,
+  evaluateCleanroomChoreography,
+  selectCleanroomPhase,
+  stepCleanroomDirector,
+  toggleCleanroomAutoCycle,
+  type CleanroomActivityPhaseId,
+  type CleanroomDirectorState,
+} from '../engines/cleanroomActivityDirector';
+import {
   CleanroomAmberPMREM,
   EuvMetrologyPMREM,
   HoverCalloutManager,
@@ -22,6 +32,7 @@ import {
   createClockTreeSpineMaterial,
   createColdplateSectionMaterial,
   createCopperPcbPbr,
+  createLivingCleanroomActors,
   createOpticalBreadboardPbr,
   createSiliconThermalWarpageMaterial,
   createWaferDiffractionMaterial,
@@ -76,10 +87,10 @@ interface OrbitSpec {
 
 const CAMERA_PRESETS: Record<StageCameraPresetId, OrbitSpec> = {
   cowos_iso: {
-    theta: 0.68,
-    phi: 0.94,
-    radius: 23.2,
-    targetY: 0.55,
+    theta: 0.28,
+    phi: 0.97,
+    radius: 35.6,
+    targetY: 1.0,
   },
   die_top: {
     theta: 0.02,
@@ -229,6 +240,11 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
   const calloutSubRef = useRef<HTMLDivElement | null>(null);
   const calloutBadgeRef = useRef<HTMLSpanElement | null>(null);
   const [webglFallback, setWebglFallback] = useState<boolean>(false);
+  const [livingPhaseId, setLivingPhaseId] = useState<CleanroomActivityPhaseId>('foup_load');
+  const [livingAutoCycle, setLivingAutoCycle] = useState<boolean>(true);
+  const directorRef = useRef<CleanroomDirectorState>(
+    createCleanroomDirectorState('foup_load', true)
+  );
 
   // Live reactive refs read inside rAF & syncStateToScene (ZERO setState in rAF!)
   const propsRef = useRef({
@@ -311,10 +327,31 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
     }
   }, [paused]);
 
+  useEffect(() => {
+    if (inspectionMode === 'euv_litho') {
+      directorRef.current = selectCleanroomPhase(directorRef.current, 'euv_expose', true);
+      setLivingPhaseId('euv_expose');
+      setLivingAutoCycle(false);
+    }
+  }, [inspectionMode]);
+
+  const handleSelectLivingPhase = (phaseId: CleanroomActivityPhaseId) => {
+    directorRef.current = selectCleanroomPhase(directorRef.current, phaseId, true);
+    setLivingPhaseId(phaseId);
+    setLivingAutoCycle(false);
+    syncSceneRef.current?.();
+  };
+
+  const handleToggleLivingAutoCycle = () => {
+    const next = toggleCleanroomAutoCycle(directorRef.current);
+    directorRef.current = next;
+    setLivingAutoCycle(next.autoCycle);
+  };
+
   const adjustZoom = (delta: number) => {
     targetOrbitRef.current.radius = Math.max(
       11.5,
-      Math.min(34.0, targetOrbitRef.current.radius + delta)
+      Math.min(46.0, targetOrbitRef.current.radius + delta)
     );
     syncSceneRef.current?.();
   };
@@ -379,11 +416,11 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
     const shadowSize = isSw ? 512 : 2048;
     keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 4;
-    keyLight.shadow.camera.far = 68;
-    keyLight.shadow.camera.left = -18;
-    keyLight.shadow.camera.right = 18;
-    keyLight.shadow.camera.top = 18;
-    keyLight.shadow.camera.bottom = -18;
+    keyLight.shadow.camera.far = 72;
+    keyLight.shadow.camera.left = -21;
+    keyLight.shadow.camera.right = 21;
+    keyLight.shadow.camera.top = 21;
+    keyLight.shadow.camera.bottom = -21;
     keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
@@ -1029,6 +1066,11 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
     const dynamicGroup = new THREE.Group();
     scene.add(dynamicGroup);
 
+    // Wave 18 Living Cleanroom Actors (Engineer + Glass Console + FOUP + Wafer Robot + EUV/QC/Yield FX)
+    const livingActors = createLivingCleanroomActors(scene, reg, {
+      isSwiftShader: isSw,
+    });
+
     // Glowing Selection Reticle Ring in 3D
     const selectionRingMat = reg.track(
       new THREE.MeshBasicMaterial({
@@ -1354,8 +1396,8 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
         siliconThermalMat.uniforms.uThermalBlend.value = 0.16;
         siliconThermalMat.uniforms.uIrDropBlend.value = 0.0;
         siliconThermalMat.uniforms.uEuvMode.value = 1.0;
-        euvBeamCone.visible = true;
-        euvBeamMat.opacity = 0.22;
+        euvBeamCone.visible = false;
+        euvBeamMat.opacity = 0.0;
       } else if (p.inspectionMode === 'thermal_ir') {
         chamberMat.uniforms.uModeBlend.value = 2.0;
         keyLight.color.set('#ffd0a6');
@@ -1574,7 +1616,7 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
       ev.preventDefault();
       targetOrbitRef.current.radius = Math.max(
         11.5,
-        Math.min(34.0, targetOrbitRef.current.radius + ev.deltaY * 0.015)
+        Math.min(46.0, targetOrbitRef.current.radius + ev.deltaY * 0.015)
       );
     };
 
@@ -1625,6 +1667,27 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
       clockSpineMat.uniforms.uTime.value = elapsedSec;
       coldplateFlowMat.uniforms.uTime.value = elapsedSec;
       chamberMat.uniforms.uTime.value = elapsedSec;
+
+      // Advance Wave 18 Living Cleanroom Choreography (clamped dt, zero per-frame setState!)
+      const prevPhase = directorRef.current.phaseId;
+      const nextDirector = stepCleanroomDirector(directorRef.current, dt);
+      directorRef.current = nextDirector;
+      if (nextDirector.phaseId !== prevPhase) {
+        setLivingPhaseId(nextDirector.phaseId);
+      }
+      const livingPose = evaluateCleanroomChoreography(nextDirector, elapsedSec);
+      const isEuvActive = p.inspectionMode === 'euv_litho' || livingPose.euvBeamIntensity > 0.05;
+      livingActors.update(livingPose, dt, elapsedSec, p.inspectionMode === 'euv_litho');
+
+      // Synchronize silicon wafer & die shader actinic sheen when EUV 13.5nm phase fires
+      if (p.inspectionMode !== 'euv_litho') {
+        const baseEuvWafer = p.inspectionMode === 'thermal_ir' ? 0.22 : 0.24;
+        waferDiffractionMat.uniforms.uEuvIntensity.value =
+          baseEuvWafer + livingPose.euvBeamIntensity * 0.70;
+        siliconThermalMat.uniforms.uEuvMode.value = isEuvActive
+          ? livingPose.euvBeamIntensity * 0.85
+          : 0.0;
+      }
 
       // Subtle selection ring breathing pulse
       selectionRingMat.opacity = 0.65 + 0.30 * Math.sin(elapsedSec * 4.2);
@@ -1697,8 +1760,26 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
         ? t.modeThermalIr
         : t.modeFloorplan;
 
+  const livingPhaseLabels: Record<CleanroomActivityPhaseId, string> = {
+    foup_load: t.livingPhaseFoup,
+    euv_expose: t.livingPhaseEuv,
+    metrology_qc: t.livingPhaseQc,
+    yield_bin: t.livingPhaseYield,
+  };
+
+  const livingPhaseStatuses: Record<CleanroomActivityPhaseId, string> = {
+    foup_load: t.livingStatusFoup,
+    euv_expose: t.livingStatusEuv,
+    metrology_qc: t.livingStatusQc,
+    yield_bin: t.livingStatusYield,
+  };
+
   return (
-    <div className="stage-hero-shell" data-inspection-mode={inspectionMode}>
+    <div
+      className="stage-hero-shell"
+      data-inspection-mode={inspectionMode}
+      data-living-phase={livingPhaseId}
+    >
       <div
         ref={hostRef}
         className="stage-canvas-host"
@@ -1831,23 +1912,72 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
         </div>
       </div>
 
-      {/* Bottom Telemetry Bar */}
-      <div className="stage-hud-bottom">
-        <div className="stage-status-chip mono" data-testid="active-mode-status">
-          <span className="status-dot" />
-          <span>{modeBadgeLabel}</span>
-          <span>|</span>
-          <span>{selectedTarget.label}</span>
-          <span>|</span>
-          <span>WARP {highNa.warpage_summary.selected_warpage_um.toFixed(1)}um</span>
+      {/* Bottom HUD Stack: Wave 18 Cleanroom Fab Living Sequence Bar + Telemetry Bar */}
+      <div className="stage-hud-bottom-stack">
+        <div
+          className="stage-living-bar mono"
+          role="group"
+          aria-label="Cleanroom Fab Living Sequence"
+          data-testid="living-sequence-bar"
+        >
+          <span className="living-seq-badge">
+            <span className={`living-dot tone-${livingPhaseId}`} />
+            <span>{t.livingFabSeqTitle}</span>
+          </span>
+
+          <div className="living-phase-group">
+            {CLEANROOM_ACTIVITY_PHASES.map((phase) => {
+              const active = livingPhaseId === phase.id;
+              return (
+                <button
+                  key={phase.id}
+                  type="button"
+                  data-testid={`living-phase-${phase.id}`}
+                  aria-pressed={active}
+                  className={`stage-hud-btn living-phase-btn ${
+                    active ? `active-living-${phase.toneClass}` : ''
+                  }`}
+                  onClick={() => handleSelectLivingPhase(phase.id)}
+                >
+                  <span className="living-phase-idx">{phase.code}</span>
+                  <span>{livingPhaseLabels[phase.id]}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            data-testid="living-auto-toggle"
+            aria-pressed={livingAutoCycle}
+            className={`stage-hud-btn living-auto-btn ${livingAutoCycle ? 'active-emerald' : ''}`}
+            onClick={handleToggleLivingAutoCycle}
+          >
+            {livingAutoCycle ? t.livingAutoOn : t.livingAutoOff}
+          </button>
+
+          <span className="living-status-note" data-testid="living-phase-status">
+            {livingPhaseStatuses[livingPhaseId]}
+          </span>
         </div>
 
-        <div className="stage-legend-chip mono">
-          <span>35C</span>
-          <span className="stage-thermal-ramp" />
-          <span>120C+</span>
-          <span className="legend-sep">|</span>
-          <span>{t.hudDragCtrlZoom}</span>
+        <div className="stage-hud-bottom">
+          <div className="stage-status-chip mono" data-testid="active-mode-status">
+            <span className="status-dot" />
+            <span>{modeBadgeLabel}</span>
+            <span>|</span>
+            <span>{selectedTarget.label}</span>
+            <span>|</span>
+            <span>WARP {highNa.warpage_summary.selected_warpage_um.toFixed(1)}um</span>
+          </div>
+
+          <div className="stage-legend-chip mono">
+            <span>35C</span>
+            <span className="stage-thermal-ramp" />
+            <span>120C+</span>
+            <span className="legend-sep">|</span>
+            <span>{t.hudDragCtrlZoom}</span>
+          </div>
         </div>
       </div>
     </div>

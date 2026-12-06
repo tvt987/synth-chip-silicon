@@ -102,3 +102,9 @@ export {
   type ProjectedCalloutPin,
   type CalloutFilterState,
 } from './spatialToolsOverlay';
+
+export {
+  createLivingCleanroomActors,
+  type LivingCleanroomActorsOptions,
+  type LivingCleanroomActorsHandle,
+} from './livingCleanroomActors';

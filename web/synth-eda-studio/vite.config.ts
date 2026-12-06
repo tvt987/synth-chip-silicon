@@ -25,6 +25,7 @@ export default defineConfig({
           }
           if (
             n.includes('/src/graphics/') ||
+            n.includes('/src/engines/cleanroomActivityDirector') ||
             n.includes('/src/components/SiliconCleanroomStage3D')
           ) {
             return 'graphics-aaa';
