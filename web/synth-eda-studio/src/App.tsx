@@ -44,6 +44,12 @@ const WorkbenchDeepLab = lazy(() =>
   }))
 );
 
+const ProjectDocsDrawer = lazy(() =>
+  import('./components/ProjectDocsDrawer').then((m) => ({
+    default: m.ProjectDocsDrawer,
+  }))
+);
+
 const DEEP_SECTIONS: DeepLabSectionId[] = [
   'sta_thermal',
   'wafer_finops',
@@ -487,6 +493,9 @@ export const App: React.FC = () => {
 
         <div className="topbar-actions">
           <span className={`verdict-badge ${verdictClass}`}>{verdictText}</span>
+          <Suspense fallback={null}>
+            <ProjectDocsDrawer locale={locale} />
+          </Suspense>
           <button
             type="button"
             className={`util-btn mono ${showShortcuts ? 'active' : ''}`}
