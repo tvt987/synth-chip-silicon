@@ -279,10 +279,14 @@ function dispatchBgWebglPause(paused: boolean): void {
 
 export interface ProjectDocsDrawerProps {
   readonly locale?: Locale;
+  readonly defaultOpen?: boolean;
 }
 
-export const ProjectDocsDrawer: React.FC<ProjectDocsDrawerProps> = ({ locale = 'en' }) => {
-  const [isOpen, setIsOpen] = useState<boolean>(false);
+export const ProjectDocsDrawer: React.FC<ProjectDocsDrawerProps> = ({
+  locale = 'en',
+  defaultOpen = false,
+}) => {
+  const [isOpen, setIsOpen] = useState<boolean>(defaultOpen);
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const bodyRef = useRef<HTMLDivElement | null>(null);

@@ -1,8 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { DisposableRegistry } from './proceduralPbrFoundry';
 
 export type RenderTier = 'high-gpu' | 'balanced-swiftshader';
@@ -99,7 +95,7 @@ export function detectRenderTier(
     rendererString,
     vendorString,
     maxDpr: 2,
-    shadowMapSize: 2048,
+    shadowMapSize: 1024,
     enableBloom: true,
     minFrameIntervalMs: 0,
     shadowAutoUpdate: true,
@@ -189,15 +185,27 @@ export interface HalfResBloomOptions {
 }
 
 /**
- * Optional half-resolution (0.5x) selective HDR bloom pipeline for hardware GPUs.
- * Never instantiate on balanced-swiftshader tier (native GLSL glow provides parity).
+ * Optional half-resolution (0.5x) selective HDR bloom pipeline for discrete hardware GPUs.
+ * Loaded lazily via dynamic import() so SwiftShader and integrated GPUs download 0 KB of postprocessing.
  */
-export function createHalfResBloomPipeline(
+export async function createHalfResBloomPipeline(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
   options: HalfResBloomOptions = {},
-): StagePostProcessor {
+): Promise<StagePostProcessor> {
+  const [
+    { EffectComposer },
+    { RenderPass },
+    { UnrealBloomPass },
+    { OutputPass },
+  ] = await Promise.all([
+    import('three/examples/jsm/postprocessing/EffectComposer.js'),
+    import('three/examples/jsm/postprocessing/RenderPass.js'),
+    import('three/examples/jsm/postprocessing/UnrealBloomPass.js'),
+    import('three/examples/jsm/postprocessing/OutputPass.js'),
+  ]);
+
   const scale = options.resolutionScale ?? 0.5;
   const size = renderer.getSize(new THREE.Vector2());
   const composer = new EffectComposer(renderer);
@@ -493,10 +501,7 @@ export class StudioStageRuntime {
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.shadowMap.type =
-      this.activeTier === 'high-gpu' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
-    // Rule 10: On balanced-swiftshader, avoid per-frame CPU shadow re-rasterization
-    this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.shadowMap.needsUpdate = true;
+      this.activeTier === 'high-gpu' ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
 
     const canvas = this.renderer.domElement;
     if (!canvas.parentElement) {
@@ -506,13 +511,31 @@ export class StudioStageRuntime {
       this.container.appendChild(canvas);
     }
 
-    if (this.activeTier === 'high-gpu' && !this.isIntegratedHardwareGpu() && options.enablePostBloomOnHighGpu === true) {
-      this.postProcessor = createHalfResBloomPipeline(
+    if (
+      this.activeTier === 'high-gpu' &&
+      !this.isIntegratedHardwareGpu() &&
+      options.enablePostBloomOnHighGpu === true
+    ) {
+      void createHalfResBloomPipeline(
         this.renderer,
         this.scene,
         this.camera,
         options.bloomOptions,
-      );
+      )
+        .then((pp) => {
+          if (this.isDisposed || this.activeTier !== 'high-gpu') {
+            pp.dispose();
+            return;
+          }
+          const rect = this.container.getBoundingClientRect();
+          const w = Math.max(1, Math.floor(rect.width || this.container.clientWidth || 1280));
+          const h = Math.max(1, Math.floor(rect.height || this.container.clientHeight || 720));
+          pp.setSize(w, h);
+          this.postProcessor = pp;
+        })
+        .catch(() => {
+          // Graceful fallback to direct renderer.render() if dynamic chunk load fails
+        });
     }
 
     this.resize();
@@ -705,10 +728,6 @@ export class StudioStageRuntime {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('wheel', this.handleScrollBurst);
-      window.removeEventListener('scroll', this.handleScrollBurst);
-    }
     if (this.paceTimerId !== null) {
       window.clearTimeout(this.paceTimerId);
       this.paceTimerId = null;
@@ -878,6 +897,8 @@ export class StudioStageRuntime {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
       if (typeof window !== 'undefined') {
         window.removeEventListener('tvt:pause-bg-webgl', this.handleModalPause);
+        window.removeEventListener('wheel', this.handleScrollBurst);
+        window.removeEventListener('scroll', this.handleScrollBurst);
       }
       if (this.resizeRafId !== null) {
         cancelAnimationFrame(this.resizeRafId);

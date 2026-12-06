@@ -22,6 +22,20 @@ import {
   type CleanroomDirectorState,
 } from '../engines/cleanroomActivityDirector';
 import {
+  GUIDED_TOUR_STOPS,
+  createGuidedTourState,
+  evaluateGuidedTourCamera,
+  getGuidedTourStop,
+  stepGuidedTour,
+  stopGuidedTour,
+  toggleGuidedTour,
+  type GuidedTourState,
+} from '../engines/cleanroomGuidedTour';
+import {
+  createSiliconAudioFoley,
+  type SiliconAudioFoleyHandle,
+} from '../engines/siliconAudioFoley';
+import {
   CleanroomAmberPMREM,
   EuvMetrologyPMREM,
   HoverCalloutManager,
@@ -40,7 +54,7 @@ import {
   type CalloutAnchor,
   type RenderTier,
 } from '../graphics';
-import type { EdaTranslations } from '../i18n/translations';
+import type { EdaTranslations, Locale } from '../i18n/translations';
 
 export type StageCameraPresetId = 'cowos_iso' | 'die_top' | 'coldplate_cutaway' | 'interposer_side';
 export type StageInspectionModeId = 'floorplan' | 'euv_litho' | 'thermal_ir';
@@ -75,6 +89,7 @@ export interface SiliconCleanroomStage3DProps {
   onSelectTarget: (target: SelectedStageTarget) => void;
   onTogglePause: () => void;
   onResetCamera: () => void;
+  locale?: Locale;
   t: EdaTranslations;
 }
 
@@ -82,7 +97,9 @@ interface OrbitSpec {
   theta: number;
   phi: number;
   radius: number;
+  targetX: number;
   targetY: number;
+  targetZ: number;
 }
 
 const CAMERA_PRESETS: Record<StageCameraPresetId, OrbitSpec> = {
@@ -90,25 +107,33 @@ const CAMERA_PRESETS: Record<StageCameraPresetId, OrbitSpec> = {
     theta: 0.28,
     phi: 0.97,
     radius: 35.6,
+    targetX: 0,
     targetY: 1.0,
+    targetZ: 0,
   },
   die_top: {
     theta: 0.02,
     phi: 0.18,
     radius: 21.8,
+    targetX: 0,
     targetY: 0.25,
+    targetZ: 0,
   },
   coldplate_cutaway: {
     theta: 1.08,
     phi: 1.06,
     radius: 19.6,
+    targetX: 0,
     targetY: 1.15,
+    targetZ: 0,
   },
   interposer_side: {
     theta: 0.42,
     phi: 1.34,
     radius: 18.2,
+    targetX: 0,
     targetY: 0.25,
+    targetZ: 0,
   },
 };
 
@@ -231,6 +256,7 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
   onSelectTarget,
   onTogglePause,
   onResetCamera,
+  locale = 'en',
   t,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -242,9 +268,14 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
   const [webglFallback, setWebglFallback] = useState<boolean>(false);
   const [livingPhaseId, setLivingPhaseId] = useState<CleanroomActivityPhaseId>('foup_load');
   const [livingAutoCycle, setLivingAutoCycle] = useState<boolean>(true);
+  const [tourActive, setTourActive] = useState<boolean>(false);
+  const [tourStopIndex, setTourStopIndex] = useState<number>(0);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(false);
   const directorRef = useRef<CleanroomDirectorState>(
     createCleanroomDirectorState('foup_load', true)
   );
+  const tourRef = useRef<GuidedTourState>(createGuidedTourState());
+  const audioRef = useRef<SiliconAudioFoleyHandle | null>(null);
 
   // Live reactive refs read inside rAF & syncStateToScene (ZERO setState in rAF!)
   const propsRef = useRef({
@@ -285,8 +316,22 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
   const rebuildTopologyRef = useRef<((topo: TopologyId) => void) | null>(null);
   const runtimeRef = useRef<StudioStageRuntime | null>(null);
 
-  // Sync camera preset changes cleanly
+  // Initialize opt-in cleanroom foley controller (strictly muted by default, 0 AudioContext at T=0)
   useEffect(() => {
+    const foley = createSiliconAudioFoley();
+    audioRef.current = foley;
+    return () => {
+      foley.dispose();
+      audioRef.current = null;
+    };
+  }, []);
+
+  // Sync camera preset changes cleanly (manual preset yields guided tour)
+  useEffect(() => {
+    if (tourRef.current.active) {
+      tourRef.current = stopGuidedTour(tourRef.current);
+      setTourActive(false);
+    }
     const cfg = CAMERA_PRESETS[cameraPreset];
     targetOrbitRef.current = { ...cfg };
     syncSceneRef.current?.();
@@ -294,6 +339,10 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
 
   useEffect(() => {
     if (resetSignal > 0) {
+      if (tourRef.current.active) {
+        tourRef.current = stopGuidedTour(tourRef.current);
+        setTourActive(false);
+      }
       targetOrbitRef.current = { ...CAMERA_PRESETS.cowos_iso };
       autoRotateRef.current = false;
       syncSceneRef.current?.();
@@ -322,6 +371,7 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
 
   useEffect(() => {
     runtimeRef.current?.setPaused(paused);
+    audioRef.current?.setExternalPaused(paused);
     if (paused && fpsPillRef.current) {
       fpsPillRef.current.textContent = 'PAUSED | 0.0ms';
     }
@@ -335,10 +385,23 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
     }
   }, [inspectionMode]);
 
+  const playPhaseAudioCue = (phaseId: CleanroomActivityPhaseId) => {
+    const foley = audioRef.current;
+    if (!foley || !foley.isEnabled()) return;
+    if (phaseId === 'euv_expose') {
+      foley.playEuvChime('euv');
+    } else if (phaseId === 'yield_bin') {
+      foley.playEuvChime('yield');
+    } else {
+      foley.playStepperTick('phase');
+    }
+  };
+
   const handleSelectLivingPhase = (phaseId: CleanroomActivityPhaseId) => {
     directorRef.current = selectCleanroomPhase(directorRef.current, phaseId, true);
     setLivingPhaseId(phaseId);
     setLivingAutoCycle(false);
+    playPhaseAudioCue(phaseId);
     syncSceneRef.current?.();
   };
 
@@ -346,6 +409,41 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
     const next = toggleCleanroomAutoCycle(directorRef.current);
     directorRef.current = next;
     setLivingAutoCycle(next.autoCycle);
+    audioRef.current?.playStepperTick('phase');
+  };
+
+  const handleToggleTour = () => {
+    const next = toggleGuidedTour(tourRef.current);
+    tourRef.current = next;
+    setTourActive(next.active);
+    setTourStopIndex(next.stopIndex);
+    if (next.active) {
+      autoRotateRef.current = false;
+      const stop0 = getGuidedTourStop(next.stopIndex);
+      directorRef.current = selectCleanroomPhase(directorRef.current, stop0.syncedPhase, true);
+      setLivingPhaseId(stop0.syncedPhase);
+      setLivingAutoCycle(false);
+      // Seed target pose immediately so damped orbit begins gliding right away
+      targetOrbitRef.current = { ...stop0.pose };
+      if (stop0.syncedPhase === 'euv_expose') {
+        audioRef.current?.playEuvChime('euv');
+      } else {
+        audioRef.current?.playStepperTick('tour');
+      }
+    } else {
+      audioRef.current?.playStepperTick('tour');
+    }
+    syncSceneRef.current?.();
+  };
+
+  const handleToggleSound = () => {
+    const foley = audioRef.current;
+    if (!foley) return;
+    const nextOn = foley.toggle();
+    setSoundEnabled(nextOn);
+    if (nextOn) {
+      foley.playStepperTick('target');
+    }
   };
 
   const adjustZoom = (delta: number) => {
@@ -413,7 +511,7 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
     const keyLight = new THREE.DirectionalLight('#ffdcb0', 2.25);
     keyLight.position.set(16, 26, 13);
     keyLight.castShadow = true;
-    const shadowSize = isSw ? 512 : 2048;
+    const shadowSize = isSw ? 512 : 1024;
     keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 4;
     keyLight.shadow.camera.far = 72;
@@ -1566,6 +1664,10 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
       lastX = ev.clientX;
       lastY = ev.clientY;
       autoRotateRef.current = false;
+      if (tourRef.current.active) {
+        tourRef.current = stopGuidedTour(tourRef.current);
+        setTourActive(false);
+      }
     };
 
     const onPointerMove = (ev: PointerEvent) => {
@@ -1600,6 +1702,7 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
           if (hits.length > 0) {
             const target = hits[0].object.userData.pickTarget as SelectedStageTarget | undefined;
             if (target) {
+              audioRef.current?.playStepperTick('target');
               onSelectTargetRef.current(target);
             }
           }
@@ -1632,25 +1735,56 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
       const dt = clampDeltaTime(rawDt, 0.05);
       const p = propsRef.current;
 
-      if (autoRotateRef.current && !dragging) {
+      // Wave 19D 4-Stop Guided Cinematic Camera Tour (zero per-frame allocations!)
+      if (tourRef.current.active && !dragging) {
+        const prevStopIdx = tourRef.current.stopIndex;
+        const nextTour = stepGuidedTour(tourRef.current, dt);
+        tourRef.current = nextTour;
+        const sample = evaluateGuidedTourCamera(nextTour);
+        targetOrbitRef.current.theta = sample.theta;
+        targetOrbitRef.current.phi = sample.phi;
+        targetOrbitRef.current.radius = sample.radius;
+        targetOrbitRef.current.targetX = sample.targetX;
+        targetOrbitRef.current.targetY = sample.targetY;
+        targetOrbitRef.current.targetZ = sample.targetZ;
+
+        if (nextTour.stopIndex !== prevStopIdx) {
+          const nextPhaseId = sample.stop.syncedPhase;
+          directorRef.current = selectCleanroomPhase(directorRef.current, nextPhaseId, true);
+          setTourStopIndex(nextTour.stopIndex);
+          setLivingPhaseId(nextPhaseId);
+          const foley = audioRef.current;
+          if (foley?.isEnabled()) {
+            if (nextPhaseId === 'euv_expose') {
+              foley.playEuvChime('euv');
+            } else if (nextPhaseId === 'yield_bin') {
+              foley.playEuvChime('yield');
+            } else {
+              foley.playStepperTick('tour');
+            }
+          }
+        }
+      } else if (autoRotateRef.current && !dragging) {
         targetOrbitRef.current.theta += dt * 0.14;
       }
 
-      // Smooth damped orbital camera
+      // Smooth damped orbital camera with full 3D lookAt glide
       currentOrbit.theta = dampValue(currentOrbit.theta, targetOrbitRef.current.theta, 7.5, dt);
       currentOrbit.phi = dampValue(currentOrbit.phi, targetOrbitRef.current.phi, 7.5, dt);
       currentOrbit.radius = dampValue(currentOrbit.radius, targetOrbitRef.current.radius, 7.5, dt);
+      currentOrbit.targetX = dampValue(currentOrbit.targetX, targetOrbitRef.current.targetX, 7.5, dt);
       currentOrbit.targetY = dampValue(currentOrbit.targetY, targetOrbitRef.current.targetY, 7.5, dt);
+      currentOrbit.targetZ = dampValue(currentOrbit.targetZ, targetOrbitRef.current.targetZ, 7.5, dt);
 
       const sinPhi = Math.sin(currentOrbit.phi);
       const aspectComp = camera.aspect < 1.1 ? 1.16 / Math.max(0.62, camera.aspect) : 1.0;
       const effR = currentOrbit.radius * aspectComp;
       camera.position.set(
-        effR * sinPhi * Math.sin(currentOrbit.theta),
-        effR * Math.cos(currentOrbit.phi) + currentOrbit.targetY,
-        effR * sinPhi * Math.cos(currentOrbit.theta)
+        currentOrbit.targetX + effR * sinPhi * Math.sin(currentOrbit.theta),
+        currentOrbit.targetY + effR * Math.cos(currentOrbit.phi),
+        currentOrbit.targetZ + effR * sinPhi * Math.cos(currentOrbit.theta)
       );
-      camera.lookAt(0, currentOrbit.targetY, 0);
+      camera.lookAt(currentOrbit.targetX, currentOrbit.targetY, currentOrbit.targetZ);
 
       // Smoothly lower/retract Liquid Coldplate Cutaway Assembly
       const cpTarget = p.coldplateCutaway ? 1.0 : 0.0;
@@ -1674,6 +1808,16 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
       directorRef.current = nextDirector;
       if (nextDirector.phaseId !== prevPhase) {
         setLivingPhaseId(nextDirector.phaseId);
+        const foley = audioRef.current;
+        if (foley?.isEnabled()) {
+          if (nextDirector.phaseId === 'euv_expose') {
+            foley.playEuvChime('euv');
+          } else if (nextDirector.phaseId === 'yield_bin') {
+            foley.playEuvChime('yield');
+          } else {
+            foley.playStepperTick('phase');
+          }
+        }
       }
       const livingPose = evaluateCleanroomChoreography(nextDirector, elapsedSec);
       const isEuvActive = p.inspectionMode === 'euv_litho' || livingPose.euvBeamIntensity > 0.05;
@@ -1774,11 +1918,23 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
     yield_bin: t.livingStatusYield,
   };
 
+  const activeTourStop = getGuidedTourStop(tourStopIndex);
+  const tourButtonLabel = tourActive
+    ? `${t.hudTourStopPrefix} ${tourStopIndex + 1}/${GUIDED_TOUR_STOPS.length}`
+    : t.hudTour;
+  const activeStatusNote = tourActive
+    ? locale === 'vi'
+      ? activeTourStop.captionVi
+      : activeTourStop.captionEn
+    : livingPhaseStatuses[livingPhaseId];
+
   return (
     <div
       className="stage-hero-shell"
       data-inspection-mode={inspectionMode}
       data-living-phase={livingPhaseId}
+      data-tour-active={tourActive ? 'true' : 'false'}
+      data-tour-stop={activeTourStop.id}
     >
       <div
         ref={hostRef}
@@ -1853,6 +2009,28 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
         </div>
 
         <div className="hud-cluster">
+          <button
+            type="button"
+            data-testid="toggle-tour"
+            aria-pressed={tourActive}
+            aria-label={t.hudTourAria}
+            className={`stage-hud-btn hud-pill-inline ${tourActive ? 'active-violet' : ''}`}
+            onClick={handleToggleTour}
+          >
+            <span className={`hud-dot ${tourActive ? 'is-violet' : ''}`} aria-hidden="true" />
+            <span>{tourButtonLabel}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="toggle-sound"
+            aria-pressed={soundEnabled}
+            aria-label={t.hudSoundAria}
+            className={`stage-hud-btn hud-pill-inline ${soundEnabled ? 'active-cyan' : ''}`}
+            onClick={handleToggleSound}
+          >
+            <span className={`hud-dot ${soundEnabled ? 'is-cyan' : ''}`} aria-hidden="true" />
+            <span>{soundEnabled ? t.hudSoundOn : t.hudSoundOff}</span>
+          </button>
           <button
             type="button"
             className="stage-hud-btn"
@@ -1957,7 +2135,7 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
           </button>
 
           <span className="living-status-note" data-testid="living-phase-status">
-            {livingPhaseStatuses[livingPhaseId]}
+            {activeStatusNote}
           </span>
         </div>
 

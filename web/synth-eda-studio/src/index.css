@@ -601,6 +601,41 @@ body {
   color: #fecaca;
 }
 
+.stage-hud-btn.active-cyan {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+}
+
+.stage-hud-btn.active-violet {
+  background: rgba(167, 139, 250, 0.24);
+  border-color: var(--accent-euv);
+  color: #ede9fe;
+}
+
+.hud-pill-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.hud-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.hud-dot.is-cyan {
+  background: var(--accent-cyan);
+}
+
+.hud-dot.is-violet {
+  background: var(--accent-euv);
+}
+
 .stage-perf-pill {
   padding: 5px 8px;
   background: rgba(10, 13, 20, 0.92);

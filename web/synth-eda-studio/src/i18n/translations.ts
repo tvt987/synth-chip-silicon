@@ -285,6 +285,14 @@ export interface EdaTranslations {
   livingStatusEuv: string;
   livingStatusQc: string;
   livingStatusYield: string;
+
+  // Wave 19D Guided Cinematic Tour & Cleanroom Procedural Foley
+  hudSoundOff: string;
+  hudSoundOn: string;
+  hudTour: string;
+  hudTourStopPrefix: string;
+  hudSoundAria: string;
+  hudTourAria: string;
 }
 
 export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
@@ -576,6 +584,13 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     livingStatusEuv: '13.5nm High-NA reticle exposure sweep',
     livingStatusQc: 'Cyan laser die-column defect metrology',
     livingStatusYield: 'Emerald KGD tape-out yield sign-off',
+
+    hudSoundOff: 'Sound: OFF',
+    hudSoundOn: 'Sound: ON',
+    hudTour: 'Tour',
+    hudTourStopPrefix: 'Tour',
+    hudSoundAria: 'Toggle procedural cleanroom HEPA and EUV audio foley',
+    hudTourAria: 'Toggle 4-stop guided cinematic cleanroom camera tour',
   },
 
   vi: {
@@ -866,5 +881,12 @@ export const TRANSLATIONS: Record<Locale, EdaTranslations> = {
     livingStatusEuv: 'Quét tia quang khắc EUV 13.5nm trên die',
     livingStatusQc: 'Laser xanh soi khuyết tật cột die',
     livingStatusYield: 'Vòng xanh ngọc chốt tỷ lệ KGD tape-out',
+
+    hudSoundOff: 'Âm: TẮT',
+    hudSoundOn: 'Âm: BẬT',
+    hudTour: 'Tham Quan',
+    hudTourStopPrefix: 'Tham Quan',
+    hudSoundAria: 'Bật hoặc tắt âm thanh phòng sạch HEPA và tia EUV',
+    hudTourAria: 'Bật hoặc tắt hành trình camera 4 điểm phòng sạch',
   },
 };

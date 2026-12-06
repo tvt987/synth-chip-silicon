@@ -1,4 +1,13 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  startTransition,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   COOLING_MODES,
   DEFAULT_HBM4_POWER_PER_STACK_W,
@@ -76,6 +85,7 @@ export const App: React.FC = () => {
   const [simPaused, setSimPaused] = useState<boolean>(false);
   const [cameraResetSeq, setCameraResetSeq] = useState<number>(0);
   const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+  const [docsChunkMounted, setDocsChunkMounted] = useState<boolean>(false);
 
   // Interactive 3D Stage Modes & Direct Selection
   const [inspectionMode, setInspectionMode] = useState<StageInspectionModeId>('floorplan');
@@ -170,24 +180,47 @@ export const App: React.FC = () => {
   const powerVirusW = powerVirusActive ? 300.0 : 0.0;
   const virusDieIdx = selectedTarget.kind === 'chiplet' ? (selectedTarget.dieIndex ?? 0) : 0;
 
+  // Wave 19A Zero-Lag INP Hardening: defer heavy physics solver inputs so slider drags never stutter (<16ms INP)
+  const deferredD0PerCm2 = useDeferredValue(d0PerCm2);
+  const deferredWaferSeedIdx = useDeferredValue(waferSeedIdx);
+  const deferredComputeTdpW = useDeferredValue(computeTdpW);
+  const deferredClockFreqGhz = useDeferredValue(clockFreqGhz);
+  const deferredRentExponentP = useDeferredValue(rentExponentP);
+  const deferredActivityAlpha = useDeferredValue(activityAlpha);
+  const deferredUcieDataRate = useDeferredValue(ucieDataRate);
+  const deferredUcieUtilization = useDeferredValue(ucieUtilization);
+  const deferredVddV = useDeferredValue(vddV);
+  const deferredManualTjC = useDeferredValue(manualTjC);
+  const deferredDiDtBurst = useDeferredValue(diDtBurst);
+  const deferredWaferVolumeK = useDeferredValue(waferVolumeK);
+  const deferredDoseMjCm2 = useDeferredValue(doseMjCm2);
+  const deferredReticleMult = useDeferredValue(reticleMult);
+  const deferredReflowTempC = useDeferredValue(reflowTempC);
+
   const waferAnalysis = useMemo(
-    () => analyzeWaferYield(nodeId, topologyId, d0PerCm2, WAFER_SEEDS[waferSeedIdx]),
-    [nodeId, topologyId, d0PerCm2, waferSeedIdx]
+    () =>
+      analyzeWaferYield(
+        nodeId,
+        topologyId,
+        deferredD0PerCm2,
+        WAFER_SEEDS[deferredWaferSeedIdx]
+      ),
+    [nodeId, topologyId, deferredD0PerCm2, deferredWaferSeedIdx]
   );
 
   const thermalResult = useMemo(
     () =>
       solveThermalGrid(
         topologyId,
-        computeTdpW,
+        deferredComputeTdpW,
         coolingMode,
         DEFAULT_HBM4_POWER_PER_STACK_W,
-        ucieDataRate,
+        deferredUcieDataRate,
         undefined,
         powerVirusW,
         virusDieIdx
       ),
-    [topologyId, computeTdpW, coolingMode, ucieDataRate, powerVirusW, virusDieIdx]
+    [topologyId, deferredComputeTdpW, coolingMode, deferredUcieDataRate, powerVirusW, virusDieIdx]
   );
 
   const signoffReport = useMemo(
@@ -195,30 +228,30 @@ export const App: React.FC = () => {
       buildSiliconSignoff(
         nodeId,
         topologyId,
-        d0PerCm2,
-        computeTdpW,
+        deferredD0PerCm2,
+        deferredComputeTdpW,
         coolingMode,
         DEFAULT_HBM4_POWER_PER_STACK_W,
         ucieTier,
-        ucieDataRate,
-        ucieUtilization
+        deferredUcieDataRate,
+        deferredUcieUtilization
       ),
     [
       nodeId,
       topologyId,
-      d0PerCm2,
-      computeTdpW,
+      deferredD0PerCm2,
+      deferredComputeTdpW,
       coolingMode,
       ucieTier,
-      ucieDataRate,
-      ucieUtilization,
+      deferredUcieDataRate,
+      deferredUcieUtilization,
     ]
   );
 
   const effectivePowerTjC = useMemo(() => {
-    const raw = syncFeaTj ? thermalResult.telemetry.tj_max_c : manualTjC;
+    const raw = syncFeaTj ? thermalResult.telemetry.tj_max_c : deferredManualTjC;
     return Math.max(25.0, Math.min(150.0, raw));
-  }, [syncFeaTj, thermalResult.telemetry.tj_max_c, manualTjC]);
+  }, [syncFeaTj, thermalResult.telemetry.tj_max_c, deferredManualTjC]);
 
   const powerSignoff = useMemo(
     () =>
@@ -226,25 +259,41 @@ export const App: React.FC = () => {
         nodeId,
         topologyId,
         pdnArch,
-        computeTdpW + powerVirusW,
-        vddV,
+        deferredComputeTdpW + powerVirusW,
+        deferredVddV,
         effectivePowerTjC,
-        diDtBurst
+        deferredDiDtBurst
       ),
-    [nodeId, topologyId, pdnArch, computeTdpW, powerVirusW, vddV, effectivePowerTjC, diDtBurst]
+    [
+      nodeId,
+      topologyId,
+      pdnArch,
+      deferredComputeTdpW,
+      powerVirusW,
+      deferredVddV,
+      effectivePowerTjC,
+      deferredDiDtBurst,
+    ]
   );
 
   const highNaResult = useMemo(
     () =>
       evaluateHighNaAndWarpage(
         lithoNodeId,
-        waferVolumeK,
-        doseMjCm2,
-        reticleMult,
+        deferredWaferVolumeK,
+        deferredDoseMjCm2,
+        deferredReticleMult,
         substrateType,
-        reflowTempC
+        deferredReflowTempC
       ),
-    [lithoNodeId, waferVolumeK, doseMjCm2, reticleMult, substrateType, reflowTempC]
+    [
+      lithoNodeId,
+      deferredWaferVolumeK,
+      deferredDoseMjCm2,
+      deferredReticleMult,
+      substrateType,
+      deferredReflowTempC,
+    ]
   );
 
   const gateCountM = useMemo(() => {
@@ -253,8 +302,8 @@ export const App: React.FC = () => {
   }, [topologyId]);
 
   const rentWirelength = useMemo(
-    () => computeRentsRuleWirelength(nodeId, gateCountM, rentExponentP, 3.8, 3.2),
-    [nodeId, gateCountM, rentExponentP]
+    () => computeRentsRuleWirelength(nodeId, gateCountM, deferredRentExponentP, 3.8, 3.2),
+    [nodeId, gateCountM, deferredRentExponentP]
   );
 
   const staTiming = useMemo(
@@ -262,8 +311,8 @@ export const App: React.FC = () => {
       analyzeElmoreStaTiming(
         nodeId,
         Math.min(4800, rentWirelength.critical_net_length_um),
-        clockFreqGhz,
-        vddV,
+        deferredClockFreqGhz,
+        deferredVddV,
         effectivePowerTjC,
         powerSignoff.selected.total_ir_drop_pct,
         14
@@ -271,8 +320,8 @@ export const App: React.FC = () => {
     [
       nodeId,
       rentWirelength.critical_net_length_um,
-      clockFreqGhz,
-      vddV,
+      deferredClockFreqGhz,
+      deferredVddV,
       effectivePowerTjC,
       powerSignoff.selected.total_ir_drop_pct,
     ]
@@ -282,34 +331,45 @@ export const App: React.FC = () => {
     () =>
       computeCmosPowerBreakdown(
         nodeId,
-        vddV,
-        clockFreqGhz,
-        activityAlpha,
+        deferredVddV,
+        deferredClockFreqGhz,
+        deferredActivityAlpha,
         920.0,
         effectivePowerTjC,
         coolingMode
       ),
-    [nodeId, vddV, clockFreqGhz, activityAlpha, effectivePowerTjC, coolingMode]
+    [
+      nodeId,
+      deferredVddV,
+      deferredClockFreqGhz,
+      deferredActivityAlpha,
+      effectivePowerTjC,
+      coolingMode,
+    ]
   );
 
   const handleNodeChange = (nextNode: ProcessNodeId) => {
-    setNodeId(nextNode);
-    setD0PerCm2(PROCESS_NODES[nextNode].default_d0);
+    startTransition(() => {
+      setNodeId(nextNode);
+      setD0PerCm2(PROCESS_NODES[nextNode].default_d0);
+    });
   };
 
   const handleSelectTopology = (nextTopo: TopologyId) => {
-    setTopologyId(nextTopo);
-    setSelectedTarget({
-      id: 'chiplet-0',
-      kind: 'chiplet',
-      label:
-        nextTopo === 'monolithic_814'
-          ? 'MONOLITHIC 814mm2'
-          : nextTopo === 'dual_410'
-            ? 'CHIPLET-N (410mm2)'
-            : 'CHIPLET-NW (205mm2)',
-      dieIndex: 0,
-      cellCoord: nextTopo === 'monolithic_814' ? [7, 7] : [4, 4],
+    startTransition(() => {
+      setTopologyId(nextTopo);
+      setSelectedTarget({
+        id: 'chiplet-0',
+        kind: 'chiplet',
+        label:
+          nextTopo === 'monolithic_814'
+            ? 'MONOLITHIC 814mm2'
+            : nextTopo === 'dual_410'
+              ? 'CHIPLET-N (410mm2)'
+              : 'CHIPLET-NW (205mm2)',
+        dieIndex: 0,
+        cellCoord: nextTopo === 'monolithic_814' ? [7, 7] : [4, 4],
+      });
     });
   };
 
@@ -321,72 +381,80 @@ export const App: React.FC = () => {
   };
 
   const handleTogglePowerVirus = () => {
-    setPowerVirusActive((prev) => {
-      const next = !prev;
-      if (next && inspectionMode === 'floorplan') {
-        setInspectionMode('thermal_ir');
-      }
-      return next;
+    startTransition(() => {
+      setPowerVirusActive((prev) => {
+        const next = !prev;
+        if (next && inspectionMode === 'floorplan') {
+          setInspectionMode('thermal_ir');
+        }
+        return next;
+      });
     });
   };
 
   const openDeepLab = (section: DeepLabSectionId, scroll = false) => {
-    setDeepMounted(true);
-    setDeepSection(section);
+    startTransition(() => {
+      setDeepMounted(true);
+      setDeepSection(section);
+    });
     if (scroll) {
       deepAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
   const applyPowerPreset = (preset: 'fspdn_fail' | 'powervia_pass' | 'em_stress') => {
-    if (preset === 'fspdn_fail') {
-      setPdnArch('fspdn_frontside');
-      setComputeTdpW(700);
-      setVddV(0.75);
-      setDiDtBurst(1.0);
-      setSyncFeaTj(false);
-      setManualTjC(98);
-    } else if (preset === 'powervia_pass') {
-      setPdnArch('bspdn_powervia');
-      setComputeTdpW(1200);
-      setVddV(0.75);
-      setDiDtBurst(1.0);
-      setCoolingMode('two_phase_immersion');
-      handleSelectTopology('quad_205');
-      setSyncFeaTj(true);
-    } else {
-      setPdnArch('bspdn_powervia');
-      setComputeTdpW(1200);
-      setVddV(0.75);
-      setDiDtBurst(1.25);
-      setSyncFeaTj(false);
-      setManualTjC(125);
-    }
+    startTransition(() => {
+      if (preset === 'fspdn_fail') {
+        setPdnArch('fspdn_frontside');
+        setComputeTdpW(700);
+        setVddV(0.75);
+        setDiDtBurst(1.0);
+        setSyncFeaTj(false);
+        setManualTjC(98);
+      } else if (preset === 'powervia_pass') {
+        setPdnArch('bspdn_powervia');
+        setComputeTdpW(1200);
+        setVddV(0.75);
+        setDiDtBurst(1.0);
+        setCoolingMode('two_phase_immersion');
+        handleSelectTopology('quad_205');
+        setSyncFeaTj(true);
+      } else {
+        setPdnArch('bspdn_powervia');
+        setComputeTdpW(1200);
+        setVddV(0.75);
+        setDiDtBurst(1.25);
+        setSyncFeaTj(false);
+        setManualTjC(125);
+      }
+    });
   };
 
   const applyHighNaPreset = (preset: 'a14_organic_fail' | 'a14_glass_pass' | 'n3_crossover') => {
-    if (preset === 'a14_organic_fail') {
-      setLithoNodeId('a14_1p4nm');
-      setWaferVolumeK(25);
-      setDoseMjCm2(55);
-      setReticleMult(5.5);
-      setSubstrateType('organic_cowos_l');
-      setReflowTempC(260);
-    } else if (preset === 'a14_glass_pass') {
-      setLithoNodeId('a14_1p4nm');
-      setWaferVolumeK(30);
-      setDoseMjCm2(60);
-      setReticleMult(5.5);
-      setSubstrateType('glass_core_substrate');
-      setReflowTempC(260);
-    } else {
-      setLithoNodeId('3nm_n3e');
-      setWaferVolumeK(10);
-      setDoseMjCm2(55);
-      setReticleMult(3.5);
-      setSubstrateType('organic_cowos_l');
-      setReflowTempC(260);
-    }
+    startTransition(() => {
+      if (preset === 'a14_organic_fail') {
+        setLithoNodeId('a14_1p4nm');
+        setWaferVolumeK(25);
+        setDoseMjCm2(55);
+        setReticleMult(5.5);
+        setSubstrateType('organic_cowos_l');
+        setReflowTempC(260);
+      } else if (preset === 'a14_glass_pass') {
+        setLithoNodeId('a14_1p4nm');
+        setWaferVolumeK(30);
+        setDoseMjCm2(60);
+        setReticleMult(5.5);
+        setSubstrateType('glass_core_substrate');
+        setReflowTempC(260);
+      } else {
+        setLithoNodeId('3nm_n3e');
+        setWaferVolumeK(10);
+        setDoseMjCm2(55);
+        setReticleMult(3.5);
+        setSubstrateType('organic_cowos_l');
+        setReflowTempC(260);
+      }
+    });
   };
 
   const dieTreeItems: SelectedStageTarget[] = useMemo(() => {
@@ -493,9 +561,36 @@ export const App: React.FC = () => {
 
         <div className="topbar-actions">
           <span className={`verdict-badge ${verdictClass}`}>{verdictText}</span>
-          <Suspense fallback={null}>
-            <ProjectDocsDrawer locale={locale} />
-          </Suspense>
+          {docsChunkMounted ? (
+            <Suspense
+              fallback={
+                <button
+                  type="button"
+                  data-testid="project-docs-launcher"
+                  className="docs-launcher-btn mono active"
+                  aria-haspopup="dialog"
+                  aria-expanded="true"
+                >
+                  <span className="docs-launcher-dot" aria-hidden="true" />
+                  <span>{locale === 'vi' ? 'Tài Liệu Dự Án' : 'Docs & Tech'}</span>
+                </button>
+              }
+            >
+              <ProjectDocsDrawer locale={locale} defaultOpen />
+            </Suspense>
+          ) : (
+            <button
+              type="button"
+              data-testid="project-docs-launcher"
+              className="docs-launcher-btn mono"
+              aria-haspopup="dialog"
+              aria-expanded={false}
+              onClick={() => startTransition(() => setDocsChunkMounted(true))}
+            >
+              <span className="docs-launcher-dot" aria-hidden="true" />
+              <span>{locale === 'vi' ? 'Tài Liệu Dự Án' : 'Docs & Tech'}</span>
+            </button>
+          )}
           <button
             type="button"
             className={`util-btn mono ${showShortcuts ? 'active' : ''}`}
@@ -686,6 +781,7 @@ export const App: React.FC = () => {
                 setCameraPreset('cowos_iso');
                 setCameraResetSeq((n) => n + 1);
               }}
+              locale={locale}
               t={t}
             />
           </Suspense>
@@ -807,7 +903,7 @@ export const App: React.FC = () => {
                       key={cid}
                       type="button"
                       className={`mini-chip-btn mono ${coolingMode === cid ? 'active' : ''}`}
-                      onClick={() => setCoolingMode(cid)}
+                      onClick={() => startTransition(() => setCoolingMode(cid))}
                     >
                       {lbl}
                     </button>
@@ -855,11 +951,13 @@ export const App: React.FC = () => {
                     type="button"
                     className="rail-item-btn mono"
                     onClick={() => {
-                      handleSelectTopology('quad_205');
-                      setComputeTdpW(1200);
-                      setCoolingMode('two_phase_immersion');
-                      setPowerVirusActive(false);
-                      setInspectionMode('floorplan');
+                      startTransition(() => {
+                        handleSelectTopology('quad_205');
+                        setComputeTdpW(1200);
+                        setCoolingMode('two_phase_immersion');
+                        setPowerVirusActive(false);
+                        setInspectionMode('floorplan');
+                      });
                     }}
                   >
                     <span>1200W Immersion Pass</span>
@@ -869,11 +967,13 @@ export const App: React.FC = () => {
                     type="button"
                     className="rail-item-btn mono"
                     onClick={() => {
-                      handleSelectTopology('monolithic_814');
-                      setComputeTdpW(1200);
-                      setCoolingMode('two_phase_immersion');
-                      setPowerVirusActive(false);
-                      setInspectionMode('thermal_ir');
+                      startTransition(() => {
+                        handleSelectTopology('monolithic_814');
+                        setComputeTdpW(1200);
+                        setCoolingMode('two_phase_immersion');
+                        setPowerVirusActive(false);
+                        setInspectionMode('thermal_ir');
+                      });
                     }}
                   >
                     <span>Mono 1200W Throttle</span>
@@ -920,7 +1020,7 @@ export const App: React.FC = () => {
           >
             <WorkbenchDeepLab
               activeSection={deepSection}
-              onSelectSection={setDeepSection}
+              onSelectSection={(sec) => startTransition(() => setDeepSection(sec))}
               thermal={thermalResult}
               waferAnalysis={waferAnalysis}
               signoffReport={signoffReport}
@@ -936,28 +1036,30 @@ export const App: React.FC = () => {
               d0PerCm2={d0PerCm2}
               onChangeD0={setD0PerCm2}
               waferSeedIdx={waferSeedIdx}
-              onCycleSeed={() => setWaferSeedIdx((i) => (i + 1) % WAFER_SEEDS.length)}
+              onCycleSeed={() =>
+                startTransition(() => setWaferSeedIdx((i) => (i + 1) % WAFER_SEEDS.length))
+              }
               ucieTier={ucieTier}
-              onSelectUcieTier={setUcieTier}
+              onSelectUcieTier={(tier) => startTransition(() => setUcieTier(tier))}
               ucieDataRate={ucieDataRate}
               onChangeUcieDataRate={setUcieDataRate}
               ucieUtilization={ucieUtilization}
               onChangeUcieUtilization={setUcieUtilization}
               pdnArch={pdnArch}
-              onSelectPdnArch={setPdnArch}
+              onSelectPdnArch={(arch) => startTransition(() => setPdnArch(arch))}
               vddV={vddV}
               onChangeVddV={setVddV}
               computeTdpW={computeTdpW}
               onChangeComputeTdpW={setComputeTdpW}
               syncFeaTj={syncFeaTj}
-              onToggleSyncFeaTj={setSyncFeaTj}
+              onToggleSyncFeaTj={(sync) => startTransition(() => setSyncFeaTj(sync))}
               manualTjC={manualTjC}
               onChangeManualTjC={setManualTjC}
               diDtBurst={diDtBurst}
               onChangeDiDtBurst={setDiDtBurst}
               onApplyPowerPreset={applyPowerPreset}
               lithoNodeId={lithoNodeId}
-              onSelectLithoNode={setLithoNodeId}
+              onSelectLithoNode={(node) => startTransition(() => setLithoNodeId(node))}
               waferVolumeK={waferVolumeK}
               onChangeWaferVolumeK={setWaferVolumeK}
               doseMjCm2={doseMjCm2}
@@ -965,7 +1067,7 @@ export const App: React.FC = () => {
               reticleMult={reticleMult}
               onChangeReticleMult={setReticleMult}
               substrateType={substrateType}
-              onSelectSubstrate={setSubstrateType}
+              onSelectSubstrate={(sub) => startTransition(() => setSubstrateType(sub))}
               reflowTempC={reflowTempC}
               onChangeReflowTempC={setReflowTempC}
               onApplyHighNaPreset={applyHighNaPreset}
