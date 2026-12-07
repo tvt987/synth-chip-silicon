@@ -47,14 +47,15 @@ describe('Wave 18 Standalone Project Documentation Dossier & Pure-JSX Reader', (
     expect(overview).toContain('BSPDN');
     expect(overview).toContain('FastAPI');
 
-    // 02 User Guide (required Living World actors & workflows)
-    expect(guide).toContain('ISO-1 Cleanroom Engineer');
-    expect(guide).toContain('FOUP Wafer Robot');
+    // 02 User Guide (required Wave 21A non-human fab robotics & workflows)
+    expect(guide).toContain('6-DOF EFEM Wafer Robot');
+    expect(guide).toContain('Dual-Axis Micro-Probe Metrology Gantry');
     expect(guide).toContain('13.5nm EUV Exposure');
     expect(guide).toContain('Metrology QC');
     expect(guide).toContain('Yield Bin');
     expect(guide).toContain('CoWoS-L Thermal FEA');
     expect(guide).toContain('Elmore STA');
+    expect(guide).not.toMatch(/bunny suit|CleanroomProcessEngineer|ISO-1 Cleanroom Engineer/i);
 
     // 03 Tech Architecture (stack, solvers, anti-lag & CSP)
     expect(arch).toContain('Gauss-Seidel');

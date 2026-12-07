@@ -72,12 +72,12 @@ describe('Wave 19A Bundle, Preload & Zero-Lag Hardening Hygiene', () => {
   });
 });
 
-describe('Wave 19D 4-Stop Guided Cinematic Camera Tour Kinematics', () => {
-  it('defines all 4 ordered cleanroom stops with bilingual EN/VI labels and distinct targets', () => {
+describe('Wave 19D / 21A 4-Stop Guided Cinematic Camera Tour Kinematics', () => {
+  it('defines all 4 ordered cleanroom robotics stops with bilingual EN/VI labels and zero human engineer refs', () => {
     expect(GUIDED_TOUR_STOPS).toHaveLength(4);
     expect(GUIDED_TOUR_STOPS.map((s) => s.id)).toEqual([
       'euv_die',
-      'vlsi_engineer',
+      'efem_metrology',
       'hbm_interposer',
       'full_fab',
     ]);
@@ -94,12 +94,19 @@ describe('Wave 19D 4-Stop Guided Cinematic Camera Tour Kinematics', () => {
       expect(stop.captionEn.length).toBeGreaterThan(12);
       expect(stop.captionVi.length).toBeGreaterThan(12);
       expect(stop.dwellSec).toBeGreaterThan(stop.transitionSec);
+      expect(stop.labelEn).not.toMatch(/engineer/i);
+      expect(stop.captionEn).not.toMatch(/engineer/i);
+      expect(stop.labelVi).not.toMatch(/k\u1ef9 s\u01b0/i);
+      expect(stop.captionVi).not.toMatch(/k\u1ef9 s\u01b0/i);
     }
 
-    // Verify VLSI Engineer stop frames off-center engineer coordinates cleanly
-    const engStop = getGuidedTourStop(1);
-    expect(engStop.pose.targetX).toBeGreaterThan(10);
-    expect(engStop.pose.radius).toBeLessThan(16);
+    // Verify Stop 02 frames EFEM Wafer Robot & Metrology Probe cleanly
+    const roboticsStop = getGuidedTourStop(1);
+    expect(roboticsStop.id).toBe('efem_metrology');
+    expect(roboticsStop.labelEn).toContain('EFEM Wafer Robot');
+    expect(roboticsStop.labelEn).toContain('Metrology Probe');
+    expect(roboticsStop.pose.radius).toBeGreaterThan(18);
+    expect(roboticsStop.pose.radius).toBeLessThan(28);
 
     // Bilingual HUD labels
     expect(TRANSLATIONS.en.hudTour).toBe('Tour');

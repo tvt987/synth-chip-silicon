@@ -29,7 +29,7 @@ Giao diện `SYNTH-CHIP-SILICON v4.0` được tổ chức thành 4 vùng chức
 
 | Điều Khiển / Control | Chức Năng & Hành Vi / Behavior |
 | :--- | :--- |
-| **`CoWoS Iso`** (`cam-cowos_iso`) | Góc nhìn 3/4 toàn cảnh buồng sạch ISO-1: gói chip CoWoS-L, wafer 300mm, Kỹ sư buồng sạch, Bàn điều khiển kính, FOUP và Robot nạp đĩa. |
+| **`CoWoS Iso`** (`cam-cowos_iso`) | Góc nhìn 3/4 toàn cảnh buồng sạch ISO-1: gói chip CoWoS-L, wafer 300mm, Robot EFEM 6 bậc, Cassette FOUP, Giàn Kim Đo Metrology 2 trục và Trạm Kính Telemetry. |
 | **`Die Top`** (`cam-die_top`) | Góc chiếu thẳng đứng từ trên xuống để soi bố cục chiplet, cầu UCIe và trường nhiệt `16x16`. |
 | **`Coldplate Cutaway`** (`cam-coldplate_cutaway`) | Xoay góc cận cảnh bên hông và tự động bật mặt cắt vi kênh chất lỏng (`ColdplateSectionGLSL`) để quan sát dòng chảy làm mát. |
 | **`Interposer Side`** (`cam-interposer_side`) | Góc ngang thấp để quan sát độ cong vênh nhiệt (Timoshenko parabolic dome warpage) và các lớp đế silicon/interposer. |
@@ -47,16 +47,16 @@ Giao diện `SYNTH-CHIP-SILICON v4.0` được tổ chức thành 4 vùng chức
 
 ---
 
-## 3. Chu Trình Thế Giới Sống Buồng Sạch / Wave 18 Living World Sequence
+## 3. Chu Trình Robot Buồng Sạch Tự Động / Wave 21A Cleanroom Fab Sequence
 
-Thanh **Cleanroom Fab Living Sequence** ở đáy màn hình 3D cho phép quan sát tự động (chu kỳ `28.5s`, điều khiển qua nút `Auto Cycle`) hoặc khóa thủ công vào từng pha:
+Thanh **Cleanroom Fab Living Sequence** ở đáy màn hình 3D cho phép quan sát tự động (chu kỳ `28.9s`, điều khiển qua nút `Auto Cycle`) hoặc khóa thủ công vào từng pha:
 
-| Pha / Phase | Thời Lượng | Màu Pha | Hoạt Động Của 5 Thực Thể 3D / Living World Choreography |
+| Pha / Phase | Thời Lượng | Màu Pha | Hoạt Động Của 5 Thực Thể Robot 3D / Automated Fab Choreography |
 | :--- | :---: | :--- | :--- |
-| **`01 FOUP Load`** (`foup_load`) | `7.5 s` | Amber `#f59e0b` | Cửa kính FOUP trượt mở; **FOUP Wafer Robot** vươn tay máy hai khớp, bật càng chân không xanh lam đưa đĩa silicon 300mm tán sắc cầu vồng lên bàn EUV; **ISO-1 Cleanroom Engineer** theo dõi quy trình từ bàn điều khiển kính. |
-| **`02 EUV 13.5nm`** (`euv_expose`) | `7.0 s` | Violet `#a78bfa` | **FOUP Wafer Robot** thu gọn an toàn về phía FOUP; chùm tia **13.5nm EUV Exposure** (nón quang học tím + trục xanh lam + khe reticle) quét xuyên lưới chiplet; màn hình bàn điều khiển và đèn beacon chuyển sang tím actinic. |
-| **`03 Metrology QC`** (`metrology_qc`) | `7.0 s` | Cyan `#38bdf8` | **Metrology QC** kích hoạt lưới laser xanh lam và màn quét đứng soi khuyết tật từng cột die; **ISO-1 Engineer** nâng và nghiêng máy tính bảng `DIE METROLOGY QC` để phóng to kiểm tra khuyết tật. |
-| **`04 Yield Bin`** (`yield_bin`) | `7.0 s` | Emerald `#34d399` | Ba vòng xanh ngọc đồng tâm **Yield Bin** dâng lên trên wafer cùng vòng sàn bàn điều khiển; **ISO-1 Engineer** nâng tay phải xác nhận tỷ lệ KGD đạt chuẩn `BIN-1 PASS // TAPE-OUT READY`. |
+| **`01 FOUP Load`** (`foup_load`) | `7.5 s` | Amber `#f59e0b` | Cửa kính FOUP trượt mở; **6-DOF EFEM Wafer Robot** vỏ gốm trắng viền vàng anodized vươn tay máy bật càng chân không xanh lam đưa đĩa silicon 300mm tán sắc cầu vồng lên bàn EUV; **Dual-Axis Metrology Gantry** đỗ chờ an toàn ở biên Đông. |
+| **`02 EUV 13.5nm`** (`euv_expose`) | `7.0 s` | Violet `#a78bfa` | **EFEM Wafer Robot** và **Metrology Gantry** thu gọn hoàn toàn về vị trí chờ; chùm tia **13.5nm EUV Exposure** (nón quang học tím + trục xanh lam + khe reticle) quét xuyên lưới chiplet; trạm telemetry và đèn beacon chuyển sang tím actinic. |
+| **`03 Metrology QC`** (`metrology_qc`) | `7.2 s` | Cyan `#38bdf8` | **Dual-Axis Micro-Probe Metrology Gantry** vươn cần ống lồng 2 tầng quét trực tiếp qua 4 chiplet (`DIE-NW..SE`), hạ 4 kim đo vàng Kelvin chạm pad kiểm định đồng thời dao động đầu **Sapphire Thermal-IR Scanner** cùng lưới laser **Metrology QC** xanh lam. |
+| **`04 Yield Bin`** (`yield_bin`) | `7.2 s` | Emerald `#34d399` | Đầu quang học sapphire quét qua 4 chiplet bắn dấu laser phân hạng KGD xanh ngọc (`BIN-1`) & hổ phách (`BIN-2`) lên từng die, kích hoạt 3 vòng xanh ngọc đồng tâm **Yield Bin** cùng vòng sàn trạm telemetry xác nhận `BIN-1 / BIN-2 KGD`. |
 
 ---
 

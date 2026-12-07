@@ -954,8 +954,8 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
     baseGroup.add(hbmPhyInst);
 
     // ---------------------------------------------------------------------
-    // 8. ISO-1 Probe-Station Gantry, Elevated High-NA 0.55 NA EUV Optics Hood
-    //    & Grounded Micrometer Probe Pedestals (ZERO floating parts, Rule 4!)
+    // 8. ISO-1 Probe-Station Gantry & Elevated High-NA 0.55 NA EUV Optics Hood
+    //    (ZERO floating parts; active probes live on Dual-Axis Metrology Gantry!)
     // ---------------------------------------------------------------------
     const gantryGroup = new THREE.Group();
     scene.add(gantryGroup);
@@ -977,60 +977,6 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
       );
       flange.position.set(sideSign * 14.8, -1.48, -5.8);
       gantryGroup.add(flange);
-
-      // Grounded micro-probe manipulator pedestal bolted onto optical breadboard outside wafer rim
-      const probeBase = new THREE.Mesh(
-        reg.track(new THREE.BoxGeometry(1.75, 0.42, 2.2)),
-        bronzeCopperMat
-      );
-      probeBase.position.set(sideSign * 12.6, -1.44, 0.8);
-      gantryGroup.add(probeBase);
-
-      const probePost = new THREE.Mesh(
-        reg.track(new THREE.CylinderGeometry(0.24, 0.28, 2.65, 16)),
-        titaniumMat
-      );
-      probePost.position.set(sideSign * 12.6, -0.05, 0.8);
-      gantryGroup.add(probePost);
-
-      const probeHead = new THREE.Mesh(
-        reg.track(new THREE.BoxGeometry(0.95, 0.72, 1.15)),
-        obsidianChassisMat
-      );
-      probeHead.position.set(sideSign * 12.6, 1.28, 0.8);
-      gantryGroup.add(probeHead);
-
-      const probeArm = new THREE.Mesh(
-        reg.track(new THREE.CylinderGeometry(0.11, 0.14, 3.85, 12)),
-        titaniumMat
-      );
-      probeArm.rotation.z = Math.PI / 2;
-      probeArm.position.set(sideSign * 10.65, 1.28, 0.8);
-      gantryGroup.add(probeArm);
-
-      // Machined copper ferrule socket joining horizontal arm to angled gold probe needle
-      const probeSocket = new THREE.Mesh(
-        reg.track(new THREE.CylinderGeometry(0.16, 0.16, 0.28, 14)),
-        bronzeCopperMat
-      );
-      probeSocket.rotation.z = Math.PI / 2;
-      probeSocket.position.set(sideSign * 8.75, 1.28, 0.8);
-      gantryGroup.add(probeSocket);
-
-      // Angled gold micro-probe needle seated directly inside probeSocket -> interposer pad
-      const needleStart = new THREE.Vector3(sideSign * 8.75, 1.28, 0.8);
-      const needleEnd = new THREE.Vector3(sideSign * 7.15, 0.24, 0.8);
-      const needleVec = new THREE.Vector3().subVectors(needleEnd, needleStart);
-      const probeNeedle = new THREE.Mesh(
-        reg.track(new THREE.ConeGeometry(0.065, needleVec.length(), 10)),
-        enigGoldMat
-      );
-      probeNeedle.position.copy(needleStart).addScaledVector(needleVec, 0.5);
-      probeNeedle.quaternion.setFromUnitVectors(
-        new THREE.Vector3(0, 1, 0),
-        needleVec.clone().normalize()
-      );
-      gantryGroup.add(probeNeedle);
     }
 
     // Overhead Cross-Beam Bridge spanning both bolted gantry columns
@@ -1164,7 +1110,7 @@ export const SiliconCleanroomStage3D: React.FC<SiliconCleanroomStage3DProps> = (
     const dynamicGroup = new THREE.Group();
     scene.add(dynamicGroup);
 
-    // Wave 18 Living Cleanroom Actors (Engineer + Glass Console + FOUP + Wafer Robot + EUV/QC/Yield FX)
+    // Wave 21A Living Cleanroom Robotics (6-DOF EFEM Wafer Robot + Dual-Axis Metrology Gantry + FOUP + Telemetry Kiosk)
     const livingActors = createLivingCleanroomActors(scene, reg, {
       isSwiftShader: isSw,
     });

@@ -1,18 +1,18 @@
 /**
- * Wave 19D 4-Stop Guided Cinematic Camera Tour for SYNTH-CHIP-SILICON.
+ * Wave 21A 4-Stop Guided Cinematic Camera Tour for SYNTH-CHIP-SILICON.
  * Pure deterministic TypeScript camera trajectory & easing state machine
  * (zero Three.js imports, zero rAF allocations) gliding smoothly across:
  *   01. 2nm Silicon Die & EUV Lithography Beam
- *   02. Principal VLSI Cleanroom Engineer
- *   03. HBM3e Interposer & Metal Stack
- *   04. Full ISO-1 Fab Stage
+ *   02. EFEM Wafer Robot & Metrology Probe
+ *   03. HBM4 Interposer & KGD Laser Binning
+ *   04. Full ISO-1 Automated Fab Stage
  */
 
 import type { CleanroomActivityPhaseId } from './cleanroomActivityDirector';
 
 export type GuidedTourStopId =
   | 'euv_die'
-  | 'vlsi_engineer'
+  | 'efem_metrology'
   | 'hbm_interposer'
   | 'full_fab';
 
@@ -69,26 +69,26 @@ export const GUIDED_TOUR_STOPS: readonly GuidedTourStop[] = [
     },
   },
   {
-    id: 'vlsi_engineer',
+    id: 'efem_metrology',
     index: 1,
     code: '02',
     dwellSec: 5.6,
     transitionSec: 1.2,
     driftThetaRad: 0.09,
     syncedPhase: 'metrology_qc',
-    labelEn: 'Principal VLSI Cleanroom Engineer',
-    labelVi: 'K\u1ef9 S\u01b0 Tr\u01b0\u1edfng VLSI Ph\u00f2ng S\u1ea1ch',
-    shortEn: 'VLSI Engineer',
-    shortVi: 'K\u1ef9 S\u01b0 VLSI',
-    captionEn: 'Tour 2/4: Principal VLSI Engineer',
-    captionVi: '2/4: K\u1ef9 S\u01b0 VLSI Ph\u00f2ng S\u1ea1ch',
+    labelEn: 'EFEM Wafer Robot & Metrology Probe',
+    labelVi: 'Robot Wafer EFEM & Gi\u00e0n Kim \u0110o Metrology',
+    shortEn: 'EFEM & Probe',
+    shortVi: 'EFEM & Kim \u0110o',
+    captionEn: 'Tour 2/4: EFEM Wafer Robot & Metrology Probe',
+    captionVi: '2/4: Robot EFEM & Gi\u00e0n Kim \u0110o 2 Tr\u1ee5c',
     pose: {
-      theta: -0.26,
-      phi: 1.24,
-      radius: 12.6,
-      targetX: 12.5,
-      targetY: 2.25,
-      targetZ: 5.6,
+      theta: 0.44,
+      phi: 1.06,
+      radius: 24.4,
+      targetX: 1.8,
+      targetY: 1.65,
+      targetZ: 0.2,
     },
   },
   {
@@ -99,19 +99,19 @@ export const GUIDED_TOUR_STOPS: readonly GuidedTourStop[] = [
     transitionSec: 1.2,
     driftThetaRad: 0.10,
     syncedPhase: 'yield_bin',
-    labelEn: 'HBM3e Interposer & Metal Stack',
-    labelVi: 'Interposer HBM3e & L\u1edbp Kim Lo\u1ea1i BEOL',
-    shortEn: 'HBM3e Stack',
-    shortVi: 'Th\u00e1p HBM3e',
-    captionEn: 'Tour 3/4: HBM3e Interposer & Stack',
-    captionVi: '3/4: Interposer HBM3e & L\u1edbp BEOL',
+    labelEn: 'HBM4 Interposer & KGD Laser Binning',
+    labelVi: 'Interposer HBM4 & Laser Ph\u00e2n H\u1ea1ng KGD',
+    shortEn: 'HBM4 & KGD',
+    shortVi: 'HBM4 & KGD',
+    captionEn: 'Tour 3/4: HBM4 Interposer & KGD Yield Laser',
+    captionVi: '3/4: Interposer HBM4 & Laser Ph\u00e2n H\u1ea1ng KGD',
     pose: {
-      theta: -0.42,
-      phi: 1.24,
-      radius: 12.8,
-      targetX: -1.6,
-      targetY: 0.30,
-      targetZ: 3.8,
+      theta: -0.38,
+      phi: 1.18,
+      radius: 15.2,
+      targetX: -1.0,
+      targetY: 0.55,
+      targetZ: 2.6,
     },
   },
   {
@@ -122,12 +122,12 @@ export const GUIDED_TOUR_STOPS: readonly GuidedTourStop[] = [
     transitionSec: 1.25,
     driftThetaRad: 0.08,
     syncedPhase: 'foup_load',
-    labelEn: 'Full ISO-1 Fab Stage',
-    labelVi: 'To\u00e0n C\u1ea3nh Ph\u00f2ng S\u1ea1ch ISO-1',
+    labelEn: 'Full ISO-1 Automated Fab Stage',
+    labelVi: 'To\u00e0n C\u1ea3nh Bu\u1ed3ng S\u1ea1ch T\u1ef1 \u0110\u1ed9ng ISO-1',
     shortEn: 'ISO-1 Fab',
-    shortVi: 'Ph\u00f2ng S\u1ea1ch ISO-1',
-    captionEn: 'Tour 4/4: Full ISO-1 Cleanroom Fab',
-    captionVi: '4/4: To\u00e0n C\u1ea3nh Ph\u00f2ng S\u1ea1ch ISO-1',
+    shortVi: 'Bu\u1ed3ng S\u1ea1ch ISO-1',
+    captionEn: 'Tour 4/4: Full ISO-1 Automated Fab',
+    captionVi: '4/4: To\u00e0n C\u1ea3nh Bu\u1ed3ng S\u1ea1ch T\u1ef1 \u0110\u1ed9ng ISO-1',
     pose: {
       theta: 0.28,
       phi: 0.97,

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import livingActorsRaw from '../graphics/livingCleanroomActors.ts?raw';
 import directorRaw from './cleanroomActivityDirector.ts?raw';
 import {
+  CHIPLET_METROLOGY_TARGETS,
   CLEANROOM_ACTIVITY_PHASES,
+  GANTRY_PARKED_HEAD_X,
   MAX_DIRECTOR_DT_SEC,
   createCleanroomDirectorState,
   evaluateCleanroomChoreography,
@@ -15,7 +17,7 @@ import {
 } from './cleanroomActivityDirector';
 import { TRANSLATIONS } from '../i18n/translations';
 
-describe('Wave 18 Cleanroom Living World Activity Director', () => {
+describe('Wave 21A Context-Authentic Cleanroom Robotics Activity Director', () => {
   it('defines all 4 ordered ISO-1 cleanroom choreography phases with bilingual EN/VI labels', () => {
     expect(CLEANROOM_ACTIVITY_PHASES).toHaveLength(4);
     expect(CLEANROOM_ACTIVITY_PHASES.map((p) => p.id)).toEqual([
@@ -45,7 +47,7 @@ describe('Wave 18 Cleanroom Living World Activity Director', () => {
     expect(state.cycleCount).toBe(0);
 
     const visited: CleanroomActivityPhaseId[] = [state.phaseId];
-    // Step with 0.05s increments across ~31 seconds (> sum of all 4 phase durations = 28.5s)
+    // Step with 0.05s increments across ~31 seconds (> sum of all 4 phase durations = 28.9s)
     for (let i = 0; i < 620; i++) {
       const prev = state.phaseId;
       state = stepCleanroomDirector(state, 0.05);
@@ -95,13 +97,16 @@ describe('Wave 18 Cleanroom Living World Activity Director', () => {
     expect(getCleanroomPhaseMeta('metrology_qc').toneClass).toBe('cyan');
   });
 
-  it('produces distinct, bounded, zero-NaN kinematics across all 4 cleanroom phases', () => {
+  it('drives 6-DOF EFEM robot and Dual-Axis Micro-Probe Metrology Gantry with bounded zero-NaN kinematics', () => {
     const foupPose = evaluateCleanroomChoreography(
       { phaseId: 'foup_load', phaseElapsedSec: 2.2, autoCycle: true, cycleCount: 0 },
       2.2
     );
     expect(foupPose.waferTransferAlpha).toBeGreaterThan(0.5);
     expect(foupPose.foupDoorOpenAlpha).toBeGreaterThan(0.85);
+    expect(foupPose.gantryHeadWorldX).toBe(GANTRY_PARKED_HEAD_X);
+    expect(foupPose.gantryBoomExtension).toBe(0);
+    expect(foupPose.probeNeedleDropAlpha).toBe(0);
     expect(foupPose.euvBeamIntensity).toBe(0);
     expect(foupPose.metrologyGridIntensity).toBe(0);
     expect(foupPose.yieldHaloIntensity).toBe(0);
@@ -113,28 +118,44 @@ describe('Wave 18 Cleanroom Living World Activity Director', () => {
     );
     expect(euvPose.euvBeamIntensity).toBeGreaterThan(0.7);
     expect(euvPose.waferTransferAlpha).toBe(0);
+    expect(euvPose.gantryBoomExtension).toBe(0);
+    expect(euvPose.probeNeedleDropAlpha).toBe(0);
     expect(euvPose.metrologyGridIntensity).toBe(0);
     expect(euvPose.consoleAccentMode).toBe(1);
 
-    const qcPose = evaluateCleanroomChoreography(
-      { phaseId: 'metrology_qc', phaseElapsedSec: 1.8, autoCycle: false, cycleCount: 0 },
-      9.0
-    );
-    expect(qcPose.metrologyGridIntensity).toBeGreaterThan(0.7);
-    expect(qcPose.euvBeamIntensity).toBe(0);
-    expect(qcPose.engineerLeftArmRaiseRad).toBeGreaterThan(0.65);
-    expect(qcPose.engineerTabletTiltRad).toBeGreaterThan(0.24);
-    expect(qcPose.consoleAccentMode).toBe(2);
+    // Metrology QC sweeps over all 4 chiplets DIE-NW..SE with micro-probe needle drop & sapphire oscillation
+    const visitedChiplets = new Set<number>();
+    for (const frac of [0.12, 0.36, 0.62, 0.88]) {
+      const qcPose = evaluateCleanroomChoreography(
+        { phaseId: 'metrology_qc', phaseElapsedSec: frac * 7.2, autoCycle: false, cycleCount: 0 },
+        9.0 + frac
+      );
+      visitedChiplets.add(qcPose.activeChipletIndex);
+      expect(qcPose.metrologyGridIntensity).toBeGreaterThan(0.7);
+      expect(qcPose.gantryBoomExtension).toBeGreaterThan(0.4);
+      expect(qcPose.probeNeedleDropAlpha).toBeGreaterThan(0.7);
+      expect(qcPose.euvBeamIntensity).toBe(0);
+      expect(qcPose.consoleAccentMode).toBe(2);
+    }
+    expect(visitedChiplets.size).toBe(4);
+    expect(CHIPLET_METROLOGY_TARGETS.map((c) => c.binGrade)).toEqual([
+      'emerald',
+      'emerald',
+      'amber',
+      'emerald',
+    ]);
 
     const yieldPose = evaluateCleanroomChoreography(
-      { phaseId: 'yield_bin', phaseElapsedSec: 2.0, autoCycle: false, cycleCount: 0 },
+      { phaseId: 'yield_bin', phaseElapsedSec: 4.0, autoCycle: false, cycleCount: 0 },
       12.4
     );
     expect(yieldPose.yieldHaloIntensity).toBeGreaterThan(0.7);
-    expect(yieldPose.engineerRightArmRaiseRad).toBeGreaterThan(0.75);
+    expect(yieldPose.yieldMarkerProgress).toBeGreaterThan(0.6);
+    expect(yieldPose.gantryBoomExtension).toBeGreaterThan(0.4);
+    expect(yieldPose.probeNeedleDropAlpha).toBe(0);
     expect(yieldPose.consoleAccentMode).toBe(3);
 
-    for (const pose of [foupPose, euvPose, qcPose, yieldPose]) {
+    for (const pose of [foupPose, euvPose, yieldPose]) {
       for (const value of Object.values(pose)) {
         if (typeof value === 'number') {
           expect(Number.isFinite(value)).toBe(true);
@@ -143,10 +164,17 @@ describe('Wave 18 Cleanroom Living World Activity Director', () => {
     }
   });
 
-  it('enforces Wave 18 craft invariants: ZERO PointLights, ZERO UI emojis, backward hair cap & full disposal', () => {
+  it('enforces Wave 21A non-human fab robotics invariants: ZERO human meshes, ZERO PointLights, ZERO UI emojis, full disposal', () => {
     expect(livingActorsRaw).not.toMatch(/new\s+THREE\.PointLight\b/);
-    expect(livingActorsRaw).toContain('hairCap.rotation.x = -0.62');
+    expect(livingActorsRaw).toContain('EfemWaferHandlingRobot6DOF');
+    expect(livingActorsRaw).toContain('MicroProbeMetrologyGantry');
+    expect(livingActorsRaw).toContain('SapphireOpticalMetrologyHead');
+    expect(livingActorsRaw).toContain('MicroProbeNeedleCard');
     expect(livingActorsRaw).toContain('reg.track(');
+
+    // Guarantee ZERO cartoon human cleanroom engineer geometry remains
+    expect(livingActorsRaw).not.toMatch(/CleanroomProcessEngineer|bunnySuit|hairCap|sclera|visorShield|skinMat/i);
+    expect(directorRaw).not.toMatch(/engineerHead|engineerBody|engineerLeftArm|engineerRightArm|engineerTablet/i);
 
     const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
     expect(emojiRegex.test(livingActorsRaw)).toBe(false);

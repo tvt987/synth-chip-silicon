@@ -55,15 +55,15 @@ Các siêu chip huấn luyện và suy luận AI thế hệ mới đối mặt v
 
 ---
 
-## 4. Thế Giới Sống 3D Buồng Sạch ISO-1 / Wave 18 Living World 3D Actors
+## 4. Thế Giới Sống 3D Buồng Sạch ISO-1 / Wave 21A Context-Authentic Fab Robotics
 
-Khác với mô hình 3D tĩnh thông thường, sân khấu trung tâm (`SiliconCleanroomStage3D.tsx` + `livingCleanroomActors.ts` + `cleanroomActivityDirector.ts`) vận hành một dây chuyền quang khắc - kiểm định buồng sạch sống động gồm **5 thực thể 3D được điều phối tất định (deterministic choreography)**:
+Khác với mô hình 3D tĩnh thông thường, sân khấu trung tâm (`SiliconCleanroomStage3D.tsx` + `livingCleanroomActors.ts` + `cleanroomActivityDirector.ts`) vận hành một dây chuyền quang khắc - kiểm định buồng sạch tự động hoàn toàn đúng tỷ lệ bán dẫn ISO-1 gồm **5 thực thể robot & quang học được điều phối tất định (deterministic choreography)**:
 
-1. **ISO-Class-1 Cleanroom Process Engineer (`CleanroomProcessEngineer`):** Kỹ sư quy trình mặc đồ bảo hộ bunny suit trắng ngọc viền xanh coban ESD, gương mặt 3D mở rõ nét sau tấm kính chống mờ trong suốt, ba lô lọc HEPA, cầm máy tính bảng hiển thị bản đồ `DIE METROLOGY QC` và phản hồi cử chỉ tự nhiên theo từng pha công việc.
-2. **Illuminated Glass Yield & EUV Telemetry Console (`YieldEuvTelemetryConsole`):** Bàn điều khiển kính phát sáng `512x320` hiển thị bản đồ yield wafer 300mm, chỉ số `KGD YIELD`, liều lượng `EUV 13.5nm`, độ cong vênh `WARPAGE`, sóng liều lượng và vòng sàn xanh ngọc xác nhận sign-off.
-3. **300mm FOUP Wafer Cassette Load-Port (`Foup300mmLoadPort`):** Hộp chứa FOUP tiêu chuẩn 300mm với 6 đĩa wafer đa sắc bên trong, cửa trượt mở đồng bộ, ngàm treo OHT phía trên và đèn hiệu đổi màu theo pha (`Amber -> Violet -> Cyan -> Emerald`).
-4. **Articulated 300mm FOUP Wafer-Handling Robot (`FoupWaferHandlingRobot`):** Tay máy hai khớp có trụ nâng xoay Z-lift và càng hút chân không phát sáng xanh lam, nhẹ nhàng đưa đĩa silicon 300mm tán sắc cầu vồng lên bàn EUV và thu gọn an toàn khi chiếu tia quang khắc.
-5. **Active Optical Metrology & Sign-Off FX (`CleanroomLithoMetrologyFx`):** Chùm tia quang khắc `13.5 nm EUV` tím-xanh-vàng kèm khe quét reticle, lưới laser `Metrology QC` xanh lam quét từng cột die, và 3 vòng xanh ngọc `Yield Bin` xác nhận đạt chuẩn tape-out.
+1. **Articulated 6-DOF EFEM Wafer-Handling Robot (`EfemWaferHandlingRobot6DOF`):** Tay máy phòng sạch 6 bậc tự do vỏ gốm trắng viền vàng anodized với trụ nâng Z-lift, khớp vai/khuỷu/cổ tay cân bằng tự động và càng hút chân không Bernoulli phát sáng xanh lam, nhẹ nhàng nâng và định vị đĩa silicon 300mm tán sắc cầu vồng từ cassette FOUP lên bàn chân không EUV ở pha `01 FOUP Load` và thu gọn an toàn khi chiếu tia EUV.
+2. **Motorized Dual-Axis Micro-Probe Metrology Gantry & Sapphire Laser Thermal-IR Scanner (`MicroProbeMetrologyGantry`):** Giàn trượt tuyến tính 2 trục X/Z gắn trên bàn quang học phía Đông với cần ống lồng 2 tầng, 4 kim đo Kelvin mạ vàng hạ bằng bộ truyền động áp điện (piezo) và đầu quang học tinh thể sapphire kết hợp cảm biến nhiệt hồng ngoại dao động trực tiếp trên 4 chiplet (`DIE-NW..SE`) ở pha `03 Metrology QC` và bắn laser phân hạng KGD xanh ngọc/hổ phách ở pha `04 Yield Bin`.
+3. **300mm FOUP Wafer Cassette Load-Port (`Foup300mmLoadPort`):** Hộp chứa FOUP tiêu chuẩn 300mm với 6 đĩa wafer đa sắc bên trong, cửa trượt mở đồng bộ, ngàm treo OHT mạ vàng và đèn hiệu đổi màu theo pha (`Amber -> Violet -> Cyan -> Emerald`).
+4. **Autonomous Glass Yield & EUV Metrology Kiosk (`YieldEuvTelemetryKiosk`):** Trạm màn hình kính phát sáng tự động `512x320` hiển thị bản đồ yield wafer 300mm, chỉ số `KGD YIELD`, liều lượng `EUV 13.5nm`, độ cong vênh `WARPAGE`, sóng kiểm định và vòng sàn xanh ngọc xác nhận sign-off.
+5. **Active Optical Metrology & KGD Laser Binning FX (`CleanroomLithoMetrologyFx`):** Chùm tia quang khắc `13.5 nm EUV` tím-xanh-vàng kèm khe quét reticle, lưới laser `Metrology QC` xanh lam quét từng cột die, khung laser phân hạng KGD xanh ngọc (`BIN-1`) / hổ phách (`BIN-2`) và 3 vòng xanh ngọc `Yield Bin` xác nhận đạt chuẩn tape-out.
 
 ---
 
